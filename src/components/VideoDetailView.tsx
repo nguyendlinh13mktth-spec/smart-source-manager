@@ -11,8 +11,8 @@ import {
   RefreshCw,
   Save,
   Scissors,
-  Sparkles,
   Trash2,
+  Wand2,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -48,7 +48,7 @@ interface VideoDetailViewProps {
 }
 
 const SEGMENT_COLORS = [
-  'bg-sky-500/25 border-sky-400/60 hover:bg-sky-500/35',
+  'bg-amber-400/20 border-amber-400/60 hover:bg-amber-400/30',
   'bg-emerald-500/25 border-emerald-400/60 hover:bg-emerald-500/35',
   'bg-amber-500/25 border-amber-400/60 hover:bg-amber-500/35',
   'bg-indigo-500/25 border-indigo-400/60 hover:bg-indigo-500/35',
@@ -228,7 +228,7 @@ export function VideoDetailView({
 
   if (!video) {
     return (
-      <div className="rounded-lg border border-slate-800/90 bg-[#111827] p-8 text-center">
+      <div className="lux-glass rounded-2xl p-8 text-center">
         <p className="text-sm text-slate-300">Hãy chọn một video từ kho để xem chi tiết.</p>
       </div>
     );
@@ -438,16 +438,16 @@ export function VideoDetailView({
   const playheadPct = Math.min(100, Math.max(0, (currentTimeSec / duration) * 100));
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Thanh chuyển đổi video & thao tác duyệt */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800/90 bg-[#111827] px-4 py-3">
+      <div className="lux-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl px-6 py-4">
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={onBackToLibrary}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white"
+            className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Kho Video</span>
           </button>
 
@@ -455,7 +455,7 @@ export function VideoDetailView({
             aria-label="Chọn video để kiểm tra"
             value={video.id}
             onChange={(e) => onSelectVideo(e.target.value)}
-            className="max-w-xs rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="lux-input max-w-xs rounded-lg px-3 py-1.5 text-xs font-medium text-slate-100"
           >
             {allVideos.slice(0, 60).map((item) => (
               <option key={item.id} value={item.id}>
@@ -472,40 +472,40 @@ export function VideoDetailView({
             <button
               type="button"
               onClick={() => onOpenFolderStage(video.id)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
+              className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg border-amber-300/35 px-3 py-1.5 text-xs font-medium text-amber-200"
             >
-              <FolderOutput className="h-3.5 w-3.5" aria-hidden="true" />
+              <FolderOutput className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Hiệu ứng chia Thư mục</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => onSaveVideoPatch(video.id, { reviewStatus: 'approved' })}
-            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition-colors"
           >
-            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            <Check className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>Duyệt Video</span>
           </button>
           <button
             type="button"
             onClick={() => onSaveVideoPatch(video.id, { reviewStatus: 'rejected' })}
-            className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-400/[0.12] px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-400/20 transition-colors"
           >
-            <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Từ chối</span>
           </button>
         </div>
       </div>
 
       {saveMessage && (
-        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+        <div className="lux-glass-subtle rounded-xl border-emerald-400/30 px-4 py-2.5 text-xs text-emerald-200">
           {saveMessage}
         </div>
       )}
 
       {video.analysisError && (
-        <div className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <div className="lux-glass-subtle flex items-start gap-2 rounded-xl border-rose-400/30 px-4 py-2.5 text-xs text-rose-200">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" strokeWidth={1.5} aria-hidden="true" />
           <div>
             <span className="font-semibold">Lỗi phân tích AI:</span> {video.analysisError}
           </div>
@@ -514,10 +514,10 @@ export function VideoDetailView({
 
       {/* A. Trình phát Video + B. Phân loại cấp Video */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-4 lg:col-span-6 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">Xem trước Video</h2>
-            <span className="font-mono text-xs text-slate-400 tabular-nums">
+        <section className="lux-glass rounded-2xl p-6 lg:col-span-6 space-y-4">
+          <div className="flex items-baseline justify-between">
+            <h2 className="font-display text-xl font-medium text-amber-50">Xem trước Video</h2>
+            <span className="text-xs text-slate-400 tabular-nums">
               {video.metadata.width > 0
                 ? `${video.metadata.width}×${video.metadata.height}`
                 : 'Chưa rõ độ phân giải'}{' '}
@@ -525,7 +525,7 @@ export function VideoDetailView({
             </span>
           </div>
 
-          <div className="relative aspect-video w-full overflow-hidden rounded-md border border-slate-800 bg-black">
+          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-amber-200/[0.1] bg-[#04060E]">
             {video.videoUrl ? (
               <video
                 ref={videoRef}
@@ -556,8 +556,8 @@ export function VideoDetailView({
                     className="h-full w-full object-cover"
                   />
                 )}
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-3">
-                  <div className="text-xs font-medium text-amber-300">
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#05060D]/95 via-[#05060D]/55 to-transparent p-3.5">
+                  <div className="text-xs font-medium text-amber-200">
                     Khung hình xem trước Dữ liệu mẫu
                   </div>
                   <p className="text-[11px] text-slate-300">
@@ -569,31 +569,31 @@ export function VideoDetailView({
           </div>
 
           {/* Điều khiển phát & mã thời gian */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-800 bg-slate-950 px-3 py-2">
+          <div className="lux-glass-subtle flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={togglePlayback}
-                className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-amber-50"
               >
                 {isPlaying ? (
-                  <Pause className="h-3.5 w-3.5" />
+                  <Pause className="h-3.5 w-3.5" strokeWidth={1.5} />
                 ) : (
-                  <Play className="h-3.5 w-3.5" />
+                  <Play className="h-3.5 w-3.5" strokeWidth={1.5} />
                 )}
                 <span>{isPlaying ? 'Tạm dừng' : 'Phát'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => seekTo(currentTimeSec - 1)}
-                className="rounded border border-slate-800 px-2 py-1 font-mono text-[11px] text-slate-300 hover:text-white"
+                className="lux-btn-ghost rounded-lg px-2 py-1 text-[11px] text-slate-300 tabular-nums"
               >
                 -1s
               </button>
               <button
                 type="button"
                 onClick={() => seekTo(currentTimeSec + 1)}
-                className="rounded border border-slate-800 px-2 py-1 font-mono text-[11px] text-slate-300 hover:text-white"
+                className="lux-btn-ghost rounded-lg px-2 py-1 text-[11px] text-slate-300 tabular-nums"
               >
                 +1s
               </button>
@@ -602,21 +602,21 @@ export function VideoDetailView({
                   type="checkbox"
                   checked={loopSegment}
                   onChange={(e) => setLoopSegment(e.target.checked)}
-                  className="rounded border-slate-700 bg-slate-900"
+                  className="accent-amber-300"
                 />
                 <span>Lặp phân cảnh đang chọn</span>
               </label>
             </div>
 
-            <div className="font-mono text-xs font-semibold text-sky-400 tabular-nums">
+            <div className="text-xs font-semibold text-amber-200 tabular-nums">
               {formatTimecode(currentTimeSec)} / {formatTimecode(duration)}
             </div>
           </div>
 
           {/* Khung chạy phân tích Gemini */}
-          <div className="rounded-md border border-slate-800/90 bg-slate-950/60 p-3 space-y-2.5">
+          <div className="border-t border-amber-200/[0.08] pt-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-200">
+              <span className="text-xs font-medium text-amber-50">
                 Bộ máy Phân loại AI (Gemini)
               </span>
               {video.origin === 'sample' && (
@@ -631,15 +631,15 @@ export function VideoDetailView({
                 value={customInstructions}
                 onChange={(e) => setCustomInstructions(e.target.value)}
                 placeholder="Hướng dẫn phân loại tùy chỉnh (vd: chú ý chất liệu vải, góc máy cận cảnh)..."
-                className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                className="lux-input flex-1 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
               />
               <button
                 type="button"
                 disabled={video.origin !== 'uploaded' || isAnalyzing}
                 onClick={() => onAnalyzeVideo(video.id, customInstructions)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                className="lux-btn-gold inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-40 whitespace-nowrap shrink-0"
               >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <Wand2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>
                   {isAnalyzing
                     ? 'Đang lấy khung hình & phân tích...'
@@ -653,11 +653,11 @@ export function VideoDetailView({
         </section>
 
         {/* B. Phân loại cấp Video */}
-        <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-4 lg:col-span-6 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+        <section className="lux-glass rounded-2xl p-6 lg:col-span-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-3.5">
             <div>
-              <h2 className="text-sm font-semibold text-white">Phân loại Cấp Video</h2>
-              <p className="text-xs text-slate-400">
+              <h2 className="font-display text-xl font-medium text-amber-50">Phân loại Cấp Video</h2>
+              <p className="text-xs text-slate-400 tabular-nums">
                 {video.videoAnalysis
                   ? `Độ tin cậy ${Math.round(video.videoAnalysis.confidenceScore * 100)}% · Phương thức: ${video.videoAnalysis.analysisMethod}`
                   : 'Chưa phân tích — chạy Gemini để tạo dữ liệu phân loại có cấu trúc'}
@@ -667,9 +667,9 @@ export function VideoDetailView({
               <button
                 type="button"
                 onClick={handleSaveVideoLevel}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
               >
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <Save className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Lưu thông tin Video</span>
               </button>
             )}
@@ -682,14 +682,14 @@ export function VideoDetailView({
                 : 'Bản ghi mẫu này đang ở trạng thái Chờ phân tích.'}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 text-xs">
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-slate-400">Mô tả tổng quan nội dung</label>
                 <textarea
                   rows={2}
                   value={vidDesc}
                   onChange={(e) => setVidDesc(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg p-2 text-slate-100"
                 />
               </div>
 
@@ -700,7 +700,7 @@ export function VideoDetailView({
                   list="category-options"
                   value={vidMainCat}
                   onChange={(e) => setVidMainCat(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
                 <datalist id="category-options">
                   {categories.map((c) => (
@@ -715,7 +715,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidCategories}
                   onChange={(e) => setVidCategories(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -725,7 +725,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidSubcategories}
                   onChange={(e) => setVidSubcategories(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -735,7 +735,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidProducts}
                   onChange={(e) => setVidProducts(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -745,7 +745,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidPeople}
                   onChange={(e) => setVidPeople(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -755,7 +755,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidLocation}
                   onChange={(e) => setVidLocation(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -765,7 +765,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidCamera}
                   onChange={(e) => setVidCamera(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -775,7 +775,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidStyle}
                   onChange={(e) => setVidStyle(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -785,7 +785,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidUsage}
                   onChange={(e) => setVidUsage(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -795,7 +795,7 @@ export function VideoDetailView({
                   type="text"
                   value={vidTags}
                   onChange={(e) => setVidTags(e.target.value)}
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
             </div>
@@ -804,10 +804,10 @@ export function VideoDetailView({
       </div>
 
       {/* C. Dòng thời gian Phân cảnh */}
-      <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-4 space-y-3">
+      <section className="lux-glass rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-white">
+            <h2 className="font-display text-xl font-medium text-amber-50 tabular-nums">
               Dòng thời gian Phân cảnh ({video.segments.length} phân cảnh)
             </h2>
             <p className="text-xs text-slate-400">
@@ -819,27 +819,27 @@ export function VideoDetailView({
             <button
               type="button"
               onClick={handleAddCandidateSegment}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white"
+              className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Thêm phân cảnh</span>
             </button>
             <button
               type="button"
               disabled={!selectedSegment}
               onClick={handleSplitAtPlayhead}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white disabled:opacity-40"
+              className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium disabled:opacity-40"
             >
-              <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+              <Scissors className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Tách tại kim phát</span>
             </button>
             <button
               type="button"
               disabled={!selectedSegment || video.segments.length < 2}
               onClick={handleMergeWithNext}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white disabled:opacity-40"
+              className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium disabled:opacity-40"
             >
-              <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />
+              <GitMerge className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Gộp với cảnh sau</span>
             </button>
           </div>
@@ -847,7 +847,7 @@ export function VideoDetailView({
 
         {/* Thanh Timeline tỷ lệ */}
         <div
-          className="relative h-16 w-full overflow-hidden rounded-md border border-slate-800 bg-slate-950"
+          className="lux-glass-subtle relative h-16 w-full overflow-hidden rounded-xl"
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -869,14 +869,14 @@ export function VideoDetailView({
                   seekTo(seg.startTimeSec);
                 }}
                 style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                className={`absolute top-1.5 bottom-1.5 flex flex-col justify-between overflow-hidden rounded border px-2 py-1 text-left transition-colors ${colorClass} ${
-                  isActive ? 'ring-2 ring-white' : ''
+                className={`absolute top-1.5 bottom-1.5 flex flex-col justify-between overflow-hidden rounded-lg border px-2 py-1 text-left transition-colors ${colorClass} ${
+                  isActive ? 'ring-1 ring-amber-200' : ''
                 }`}
               >
                 <span className="truncate text-[11px] font-semibold text-white">
                   {seg.title}
                 </span>
-                <span className="font-mono text-[10px] text-slate-200 tabular-nums">
+                <span className="text-[10px] text-slate-200 tabular-nums">
                   {seg.startTimecode}–{seg.endTimecode}
                 </span>
               </button>
@@ -884,14 +884,14 @@ export function VideoDetailView({
           })}
 
           <div
-            className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-rose-400"
+            className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.75)]"
             style={{ left: `${playheadPct}%` }}
           />
         </div>
 
         {/* Dải thẻ thumbnail phân cảnh */}
         {video.segments.length > 0 && (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
             {video.segments.map((seg) => {
               const active = selectedSegment?.id === seg.id;
               return (
@@ -902,13 +902,13 @@ export function VideoDetailView({
                     setSelectedSegmentId(seg.id);
                     seekTo(seg.startTimeSec);
                   }}
-                  className={`rounded-md border p-2 text-left transition-colors ${
+                  className={`rounded-xl border p-2 text-left transition-all ${
                     active
-                      ? 'border-sky-400 bg-sky-500/10'
-                      : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+                      ? 'border-amber-300/60 bg-amber-300/[0.1] shadow-[0_0_20px_rgba(245,158,11,0.12)]'
+                      : 'lux-glass-subtle hover:border-amber-200/20'
                   }`}
                 >
-                  <div className="aspect-video w-full overflow-hidden rounded bg-slate-900">
+                  <div className="aspect-video w-full overflow-hidden rounded-lg bg-[#05060E]">
                     {seg.thumbnailUrl ? (
                       <img
                         src={seg.thumbnailUrl}
@@ -922,13 +922,13 @@ export function VideoDetailView({
                       </div>
                     )}
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-sky-400 tabular-nums">
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-amber-200 tabular-nums">
                     <span>
                       {seg.startTimecode}–{seg.endTimecode}
                     </span>
                     <span className="text-slate-400">{seg.durationSec}s</span>
                   </div>
-                  <div className="mt-0.5 truncate text-xs font-medium text-slate-100">
+                  <div className="mt-0.5 truncate text-xs font-medium text-amber-50">
                     {seg.title}
                   </div>
                 </button>
@@ -940,17 +940,17 @@ export function VideoDetailView({
 
       {/* D. Chi tiết Phân loại Cấp Phân cảnh */}
       {selectedSegment && (
-        <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        <section className="lux-glass rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/[0.08] pb-4">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-white">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="font-display text-xl font-medium text-amber-50">
                   Chi tiết Phân cảnh: {selectedSegment.title}
                 </h2>
                 <span className="text-slate-600" aria-hidden="true">·</span>
                 <StatusText status={selectedSegment.reviewStatus} compact />
               </div>
-              <p className="mt-0.5 text-xs text-slate-400">
+              <p className="mt-1 text-xs text-slate-400 tabular-nums">
                 Nguồn ranh giới: {BOUNDARY_SOURCE_LABELS[selectedSegment.boundarySource]} · Độ tin cậy{' '}
                 {Math.round(selectedSegment.confidenceScore * 100)}%
               </p>
@@ -960,47 +960,47 @@ export function VideoDetailView({
               <button
                 type="button"
                 onClick={() => handleSaveSegment('approved')}
-                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition-colors"
               >
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                <Check className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>Duyệt phân cảnh</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSaveSegment('rejected')}
-                className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-400/[0.12] px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-400/20 transition-colors"
               >
-                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Từ chối</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSaveSegment()}
-                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:border-slate-500"
+                className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
               >
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <Save className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Lưu phân cảnh</span>
               </button>
               <button
                 type="button"
                 onClick={handleDeleteSegment}
                 aria-label="Xóa phân cảnh"
-                className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-400"
+                className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
               </button>
             </div>
           </div>
 
           {boundaryError && (
-            <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <div className="lux-glass-subtle rounded-lg border-rose-400/30 px-3 py-2 text-xs text-rose-200">
               {boundaryError}
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 text-xs">
-            <div className="lg:col-span-4 space-y-3">
-              <div className="aspect-video overflow-hidden rounded-md border border-slate-800 bg-slate-950">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 text-xs">
+            <div className="lg:col-span-4 space-y-4">
+              <div className="aspect-video overflow-hidden rounded-xl border border-amber-200/[0.1] bg-[#05060E]">
                 {selectedSegment.thumbnailUrl ? (
                   <img
                     src={selectedSegment.thumbnailUrl}
@@ -1015,14 +1015,14 @@ export function VideoDetailView({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-slate-400">Bắt đầu (MM:SS)</label>
                   <input
                     type="text"
                     value={segStartInput}
                     onChange={(e) => setSegStartInput(e.target.value)}
-                    className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100 tabular-nums focus:border-sky-500 focus:outline-none"
+                    className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100 tabular-nums"
                   />
                 </div>
                 <div>
@@ -1031,19 +1031,19 @@ export function VideoDetailView({
                     type="text"
                     value={segEndInput}
                     onChange={(e) => setSegEndInput(e.target.value)}
-                    className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100 tabular-nums focus:border-sky-500 focus:outline-none"
+                    className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100 tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="rounded-md border border-slate-800 bg-slate-950/70 p-3 space-y-2">
-                <div className="font-medium text-slate-200">Phân tích lại Phân cảnh này</div>
+              <div className="border-t border-amber-200/[0.08] pt-3.5 space-y-2.5">
+                <div className="font-medium text-amber-50">Phân tích lại Phân cảnh này</div>
                 <input
                   type="text"
                   value={segmentCustomPrompt}
                   onChange={(e) => setSegmentCustomPrompt(e.target.value)}
                   placeholder="Hướng dẫn riêng cho đoạn cảnh này..."
-                  className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100 placeholder:text-slate-500"
                 />
                 <button
                   type="button"
@@ -1051,9 +1051,9 @@ export function VideoDetailView({
                   onClick={() =>
                     onReanalyzeSegment(video.id, selectedSegment.id, segmentCustomPrompt)
                   }
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-sky-500/15 border border-sky-500/40 px-3 py-1.5 font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+                  className="lux-btn-ghost inline-flex w-full items-center justify-center gap-1.5 rounded-lg border-amber-300/35 px-3 py-2 font-medium text-amber-200 disabled:opacity-40"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                   <span>
                     {isReanalyzingSegment
                       ? 'Đang phân tích lại...'
@@ -1063,14 +1063,14 @@ export function VideoDetailView({
               </div>
             </div>
 
-            <div className="lg:col-span-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="lg:col-span-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-slate-400">Tiêu đề phân cảnh</label>
                 <input
                   type="text"
                   value={segTitle}
                   onChange={(e) => setSegTitle(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1080,7 +1080,7 @@ export function VideoDetailView({
                   rows={2}
                   value={segDesc}
                   onChange={(e) => setSegDesc(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 p-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg p-2 text-slate-100"
                 />
               </div>
 
@@ -1090,7 +1090,7 @@ export function VideoDetailView({
                   type="text"
                   value={segAction}
                   onChange={(e) => setSegAction(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1100,7 +1100,7 @@ export function VideoDetailView({
                   type="text"
                   value={segProducts}
                   onChange={(e) => setSegProducts(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1111,7 +1111,7 @@ export function VideoDetailView({
                   list="category-options"
                   value={segCategory}
                   onChange={(e) => setSegCategory(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1122,7 +1122,7 @@ export function VideoDetailView({
                   list="category-options"
                   value={segSubcategory}
                   onChange={(e) => setSegSubcategory(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1132,7 +1132,7 @@ export function VideoDetailView({
                   type="text"
                   value={segAngle}
                   onChange={(e) => setSegAngle(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1142,7 +1142,7 @@ export function VideoDetailView({
                   type="text"
                   value={segShotType}
                   onChange={(e) => setSegShotType(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1152,7 +1152,7 @@ export function VideoDetailView({
                   type="text"
                   value={segUsage}
                   onChange={(e) => setSegUsage(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
 
@@ -1162,7 +1162,7 @@ export function VideoDetailView({
                   type="text"
                   value={segTags}
                   onChange={(e) => setSegTags(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
                 />
               </div>
             </div>

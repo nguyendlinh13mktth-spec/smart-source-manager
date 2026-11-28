@@ -34,9 +34,14 @@ import { BrowserDemoVideoAdapter } from './server/video/VideoProcessingAdapter.t
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const FONTS_DIR = path.join(DATA_DIR, 'fonts');
+const FONT_MANIFEST_PATH = path.join(FONTS_DIR, 'manifest.json');
 
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+if (!fs.existsSync(FONTS_DIR)) {
+  fs.mkdirSync(FONTS_DIR, { recursive: true });
 }
 
 const storageAdapter = new JsonFileStorageAdapter(DATA_DIR);
@@ -48,6 +53,10 @@ function getScaleArchive(existingCount: number): VideoAsset[] {
     cachedScaleArchive = generateScaleArchiveVideos(existingCount, 1000);
   }
   return cachedScaleArchive;
+}
+
+function getEffectiveVideos(stateVideos: VideoAsset[], includeScale?: boolean): VideoAsset[] {
+  return includeScale ? [...stateVideos, ...getScaleArchive(stateVideos.length)] : stateVideos;
 }
 
 const uploadStorage = multer.diskStorage({
@@ -68,6 +77,68 @@ const upload = multer({
   },
 });
 
+const ALLOWED_FONT_EXTS = new Set(['.otf', '.ttf', '.woff2', '.woff']);
+
+const fontStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, FONTS_DIR);
+  },
+  filename: (req, file, cb) => {
+    const slot = req.params.slot === 'display' ? 'display' : 'body';
+    const ext = path.extname(file.originalname).toLowerCase();
+    const safeExt = ALLOWED_FONT_EXTS.has(ext) ? ext : '.otf';
+    cb(null, `${slot}_${Date.now()}${safeExt}`);
+  },
+});
+
+const fontUpload = multer({
+  storage: fontStorage,
+  limits: {
+    fileSize: 15 * 1024 * 1024, // 15 MB cap per font file
+  },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!ALLOWED_FONT_EXTS.has(ext)) {
+      cb(new Error('Chỉ hỗ trợ định dạng font .otf, .ttf, .woff2 hoặc .woff.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+interface StoredFontEntry {
+  slot: 'display' | 'body';
+  originalName: string;
+  filename: string;
+  url: string;
+  uploadedAt: string;
+}
+
+interface StoredFontManifest {
+  display: StoredFontEntry | null;
+  body: StoredFontEntry | null;
+}
+
+function readFontManifest(): StoredFontManifest {
+  try {
+    if (!fs.existsSync(FONT_MANIFEST_PATH)) {
+      return { display: null, body: null };
+    }
+    const raw = fs.readFileSync(FONT_MANIFEST_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<StoredFontManifest>;
+    return {
+      display: parsed.display ?? null,
+      body: parsed.body ?? null,
+    };
+  } catch {
+    return { display: null, body: null };
+  }
+}
+
+function writeFontManifest(manifest: StoredFontManifest): void {
+  fs.writeFileSync(FONT_MANIFEST_PATH, JSON.stringify(manifest, null, 2), 'utf-8');
+}
+
 async function startServer() {
   await storageAdapter.init();
 
@@ -79,6 +150,84 @@ async function startServer() {
     const caps = videoAdapter.getCapabilities();
     caps.storageDriver = storageAdapter.driverName;
     res.json(caps);
+  });
+
+  app.get('/api/fonts', (_req, res) => {
+    res.json(readFontManifest());
+  });
+
+  app.get('/api/fonts/file/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename || '');
+    if (!safeName) return res.status(400).end();
+    const targetPath = path.join(FONTS_DIR, safeName);
+    if (!targetPath.startsWith(FONTS_DIR) || !fs.existsSync(targetPath)) {
+      return res.status(404).end();
+    }
+    const ext = path.extname(safeName).toLowerCase();
+    const mime =
+      ext === '.woff2'
+        ? 'font/woff2'
+        : ext === '.woff'
+          ? 'font/woff'
+          : ext === '.ttf'
+            ? 'font/ttf'
+            : 'font/otf';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(targetPath);
+  });
+
+  app.post('/api/fonts/:slot', (req, res) => {
+    const slot = req.params.slot;
+    if (slot !== 'display' && slot !== 'body') {
+      return res.status(400).json({ error: 'Loại font không hợp lệ.' });
+    }
+    fontUpload.single('font')(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : 'Không thể tải tệp font lên.',
+        });
+      }
+      const file = req.file;
+      if (!file) {
+        return res.status(400).json({ error: 'Chưa nhận được tệp font.' });
+      }
+      const manifest = readFontManifest();
+      const prev = manifest[slot];
+      if (prev?.filename) {
+        const oldPath = path.join(FONTS_DIR, path.basename(prev.filename));
+        if (oldPath !== file.path && fs.existsSync(oldPath)) {
+          fs.unlinkSync(oldPath);
+        }
+      }
+      manifest[slot] = {
+        slot,
+        originalName: file.originalname,
+        filename: file.filename,
+        url: `/api/fonts/file/${encodeURIComponent(file.filename)}`,
+        uploadedAt: new Date().toISOString(),
+      };
+      writeFontManifest(manifest);
+      return res.status(201).json({ fonts: manifest });
+    });
+  });
+
+  app.delete('/api/fonts/:slot', (req, res) => {
+    const slot = req.params.slot;
+    if (slot !== 'display' && slot !== 'body') {
+      return res.status(400).json({ error: 'Loại font không hợp lệ.' });
+    }
+    const manifest = readFontManifest();
+    const prev = manifest[slot];
+    if (prev?.filename) {
+      const oldPath = path.join(FONTS_DIR, path.basename(prev.filename));
+      if (fs.existsSync(oldPath)) {
+        fs.unlinkSync(oldPath);
+      }
+    }
+    manifest[slot] = null;
+    writeFontManifest(manifest);
+    return res.json({ fonts: manifest });
   });
 
   app.get('/api/bootstrap', async (req, res) => {
@@ -894,6 +1043,7 @@ async function startServer() {
 
   app.post('/api/demo/reset', async (_req, res) => {
     try {
+      cachedScaleArchive = null;
       const state = await storageAdapter.resetSampleCatalog();
       return res.json(state);
     } catch (error) {
@@ -905,7 +1055,11 @@ async function startServer() {
 
   app.post('/api/scripts/import-link', async (req, res) => {
     try {
-      const url = String((req.body as { url?: string }).url ?? '').trim();
+      const { url: rawUrl, includeScale } = req.body as {
+        url?: string;
+        includeScale?: boolean;
+      };
+      const url = String(rawUrl ?? '').trim();
       if (!url) {
         return res.status(400).json({ error: 'Vui lòng dán link Google Sheets hoặc Google Drive.' });
       }
@@ -918,16 +1072,26 @@ async function startServer() {
       });
 
       const state = await storageAdapter.readState();
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
+      const usedVideoIds = new Set<string>();
       const matchedProjects: VideoScriptProject[] = [];
       for (const proj of parsedProjects) {
         const matched = await matchScriptScenesToSources({
           script: proj,
-          videos: state.videos,
+          videos: effectiveVideos,
+          includeScaleArchive: Boolean(includeScale),
+          usedVideoIds,
         });
         matchedProjects.push(matched);
       }
 
-      state.scripts = [...matchedProjects.reverse(), ...state.scripts];
+      const incomingUrls = new Set(
+        matchedProjects.map((p) => (p.sourceUrl ?? '').trim()).filter(Boolean),
+      );
+      const keptScripts = state.scripts.filter(
+        (s) => !incomingUrls.has((s.sourceUrl ?? '').trim()),
+      );
+      state.scripts = [...matchedProjects, ...keptScripts];
       state.activity = [
         {
           id: `act_${Date.now()}`,
@@ -936,7 +1100,7 @@ async function startServer() {
           targetTitle: matchedProjects.map((p) => p.title).join(', '),
           targetId: matchedProjects[0]?.id ?? 'script',
           origin: 'uploaded' as const,
-          details: `Đã tách ${matchedProjects.length} kịch bản và tự động ghép source cho ${matchedProjects.reduce((s, p) => s + p.scenes.length, 0)} phân cảnh.`,
+          details: `Đã tách ${matchedProjects.length} kịch bản và tự động ghép source cho ${matchedProjects.reduce((s, p) => s + p.scenes.length, 0)} phân cảnh (trên kho ${effectiveVideos.length} source).`,
         },
         ...state.activity,
       ].slice(0, 60);
@@ -954,12 +1118,131 @@ async function startServer() {
     }
   });
 
+  app.post('/api/scripts/import-links', async (req, res) => {
+    try {
+      const { urls: rawUrls, includeScale } = req.body as {
+        urls?: string[];
+        includeScale?: boolean;
+      };
+      const urls = Array.from(
+        new Set(
+          (Array.isArray(rawUrls) ? rawUrls : [])
+            .map((u) => String(u ?? '').trim())
+            .filter(Boolean),
+        ),
+      );
+      if (urls.length === 0) {
+        return res.status(400).json({ error: 'Vui lòng nhập ít nhất 1 link Google Sheets hoặc Google Drive.' });
+      }
+
+      const state = await storageAdapter.readState();
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
+      const usedVideoIds = new Set<string>();
+      const results: Array<{
+        url: string;
+        ok: boolean;
+        importedCount: number;
+        titles: string[];
+        error?: string;
+      }> = new Array(urls.length);
+      const parsedPerUrl: VideoScriptProject[][] = new Array(urls.length);
+
+      let cursor = 0;
+      const worker = async () => {
+        while (true) {
+          const idx = cursor;
+          cursor += 1;
+          if (idx >= urls.length) break;
+          const url = urls[idx];
+          try {
+            const csvText = await fetchGoogleSheetCsvFromUrl(url);
+            const grid = parseDelimitedGrid(csvText);
+            const parsedProjects = parseScriptBlocksFromGrid({
+              grid,
+              sourceType: 'google-sheet-link',
+              sourceUrl: url,
+            });
+            const matchedProjects: VideoScriptProject[] = [];
+            for (const proj of parsedProjects) {
+              const matched = await matchScriptScenesToSources({
+                script: proj,
+                videos: effectiveVideos,
+                includeScaleArchive: Boolean(includeScale),
+                usedVideoIds,
+              });
+              matchedProjects.push(matched);
+            }
+            parsedPerUrl[idx] = matchedProjects;
+            results[idx] = {
+              url,
+              ok: true,
+              importedCount: matchedProjects.length,
+              titles: matchedProjects.map((p) => p.title),
+            };
+          } catch (err) {
+            parsedPerUrl[idx] = [];
+            results[idx] = {
+              url,
+              ok: false,
+              importedCount: 0,
+              titles: [],
+              error: err instanceof Error ? err.message : 'Không thể đọc link này.',
+            };
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(4, urls.length) }, () => worker()));
+
+      const allImported = parsedPerUrl.flat();
+      if (allImported.length === 0) {
+        return res.status(400).json({
+          error: results[0]?.error || 'Không đọc được kịch bản nào từ danh sách link đã nhập.',
+          results,
+        });
+      }
+
+      const incomingUrls = new Set(
+        allImported.map((p) => (p.sourceUrl ?? '').trim()).filter(Boolean),
+      );
+      const keptScripts = state.scripts.filter(
+        (s) => !incomingUrls.has((s.sourceUrl ?? '').trim()),
+      );
+      state.scripts = [...allImported, ...keptScripts];
+      state.activity = [
+        {
+          id: `act_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          action: `Nhập hàng loạt ${urls.length} Link Kịch bản`,
+          targetTitle: `${allImported.length} kịch bản từ ${results.filter((r) => r.ok).length}/${urls.length} link`,
+          targetId: allImported[0]?.id ?? 'script',
+          origin: 'uploaded' as const,
+          details: `Đã phân tích ${allImported.reduce((s, p) => s + p.scenes.length, 0)} phân cảnh và tự động ghép trên kho ${effectiveVideos.length} source.`,
+        },
+        ...state.activity,
+      ].slice(0, 60);
+
+      await storageAdapter.writeState(state);
+      return res.status(201).json({
+        scripts: state.scripts,
+        importedIds: allImported.map((p) => p.id),
+        importedCount: allImported.length,
+        results,
+      });
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : 'Không thể nhập hàng loạt link kịch bản.',
+      });
+    }
+  });
+
   app.post('/api/scripts/import-text', async (req, res) => {
     try {
-      const { rawText, title, sourceType } = req.body as {
+      const { rawText, title, sourceType, includeScale } = req.body as {
         rawText?: string;
         title?: string;
         sourceType?: 'pasted-table' | 'csv-upload';
+        includeScale?: boolean;
       };
       if (!rawText || !rawText.trim()) {
         return res.status(400).json({ error: 'Nội dung bảng kịch bản đang trống.' });
@@ -973,16 +1256,20 @@ async function startServer() {
       });
 
       const state = await storageAdapter.readState();
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
+      const usedVideoIds = new Set<string>();
       const matchedProjects: VideoScriptProject[] = [];
       for (const proj of parsedProjects) {
         const matched = await matchScriptScenesToSources({
           script: proj,
-          videos: state.videos,
+          videos: effectiveVideos,
+          includeScaleArchive: Boolean(includeScale),
+          usedVideoIds,
         });
         matchedProjects.push(matched);
       }
 
-      state.scripts = [...matchedProjects.reverse(), ...state.scripts];
+      state.scripts = [...matchedProjects, ...state.scripts];
       state.activity = [
         {
           id: `act_${Date.now()}`,
@@ -1011,14 +1298,17 @@ async function startServer() {
 
   app.post('/api/scripts/:id/auto-match', async (req, res) => {
     try {
+      const { includeScale } = (req.body ?? {}) as { includeScale?: boolean };
       const state = await storageAdapter.readState();
       const idx = state.scripts.findIndex((s) => s.id === req.params.id);
       if (idx < 0) {
         return res.status(404).json({ error: 'Không tìm thấy kịch bản.' });
       }
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
       const matched = await matchScriptScenesToSources({
         script: state.scripts[idx],
-        videos: state.videos,
+        videos: effectiveVideos,
+        includeScaleArchive: Boolean(includeScale),
       });
       state.scripts[idx] = matched;
       await storageAdapter.writeState(state);
@@ -1026,6 +1316,45 @@ async function startServer() {
     } catch (error) {
       return res.status(502).json({
         error: error instanceof Error ? error.message : 'Tự động xếp source thất bại.',
+      });
+    }
+  });
+
+  app.post('/api/scripts/auto-match-all', async (req, res) => {
+    try {
+      const { scriptIds, includeScale } = (req.body ?? {}) as {
+        scriptIds?: string[];
+        includeScale?: boolean;
+      };
+      const state = await storageAdapter.readState();
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
+      const usedVideoIds = new Set<string>();
+      const targetSet =
+        Array.isArray(scriptIds) && scriptIds.length > 0 ? new Set(scriptIds) : null;
+
+      let matchedScriptCount = 0;
+      const nextScripts: VideoScriptProject[] = [];
+      for (const sc of state.scripts) {
+        if (targetSet && !targetSet.has(sc.id)) {
+          nextScripts.push(sc);
+          continue;
+        }
+        const matched = await matchScriptScenesToSources({
+          script: sc,
+          videos: effectiveVideos,
+          includeScaleArchive: Boolean(includeScale),
+          usedVideoIds,
+        });
+        nextScripts.push(matched);
+        matchedScriptCount += 1;
+      }
+
+      state.scripts = nextScripts;
+      await storageAdapter.writeState(state);
+      return res.json({ scripts: state.scripts, matchedScriptCount });
+    } catch (error) {
+      return res.status(502).json({
+        error: error instanceof Error ? error.message : 'Tự động xếp source hàng loạt thất bại.',
       });
     }
   });
@@ -1068,17 +1397,33 @@ async function startServer() {
     }
   });
 
+  app.delete('/api/scripts', async (_req, res) => {
+    try {
+      const state = await storageAdapter.readState();
+      state.scripts = [];
+      await storageAdapter.writeState(state);
+      return res.json({ scripts: state.scripts });
+    } catch (error) {
+      return res.status(500).json({
+        error: error instanceof Error ? error.message : 'Không thể dọn danh sách kịch bản.',
+      });
+    }
+  });
+
   app.post('/api/scripts/:id/organize-unused', async (req, res) => {
     try {
+      const { includeScale } = (req.body ?? {}) as { includeScale?: boolean };
       const state = await storageAdapter.readState();
       const script = state.scripts.find((s) => s.id === req.params.id);
       if (!script) {
         return res.status(404).json({ error: 'Không tìm thấy kịch bản.' });
       }
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
       const plan = await organizeUnusedSourcesWithAI({
-        script,
-        videos: state.videos,
+        scripts: [script],
+        videos: effectiveVideos,
         categories: state.categories,
+        includeScaleArchive: Boolean(includeScale),
       });
       return res.json({ plan });
     } catch (error) {
@@ -1091,9 +1436,48 @@ async function startServer() {
     }
   });
 
+  app.post('/api/scripts/organize-folders', async (req, res) => {
+    try {
+      const { scriptIds, includeMatchedScripts, includeScale } = (req.body ?? {}) as {
+        scriptIds?: string[];
+        includeMatchedScripts?: boolean;
+        includeScale?: boolean;
+      };
+      const state = await storageAdapter.readState();
+      const targetScripts =
+        Array.isArray(scriptIds) && scriptIds.length > 0
+          ? state.scripts.filter((s) => scriptIds.includes(s.id))
+          : state.scripts;
+
+      if (targetScripts.length === 0) {
+        return res.status(400).json({ error: 'Chưa có kịch bản nào để chia thư mục.' });
+      }
+
+      const effectiveVideos = getEffectiveVideos(state.videos, Boolean(includeScale));
+      const plan = await organizeUnusedSourcesWithAI({
+        scripts: targetScripts,
+        videos: effectiveVideos,
+        categories: state.categories,
+        includeMatchedScripts: Boolean(includeMatchedScripts),
+        includeScaleArchive: Boolean(includeScale),
+      });
+      return res.json({ plan });
+    } catch (error) {
+      return res.status(502).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Không thể tạo sơ đồ chia thư mục cho các kịch bản.',
+      });
+    }
+  });
+
   app.post('/api/videos/apply-folder-plan', async (req, res) => {
     try {
-      const { buckets } = req.body as { buckets?: UnusedFolderBucket[] };
+      const { buckets, includeScale } = req.body as {
+        buckets?: UnusedFolderBucket[];
+        includeScale?: boolean;
+      };
       if (!Array.isArray(buckets) || buckets.length === 0) {
         return res.status(400).json({ error: 'Chưa có danh sách thư mục cần áp dụng.' });
       }
@@ -1107,7 +1491,7 @@ async function startServer() {
           (c) => c.name.trim().toLowerCase() === name.trim().toLowerCase(),
         );
 
-      const videoTargetFolder = new Map<string, string>();
+      const videoTargetFolders = new Map<string, string[]>();
       for (const bucket of buckets) {
         const folderName = bucket.folderName.trim();
         if (!folderName) continue;
@@ -1119,7 +1503,7 @@ async function startServer() {
           parentCat = {
             id: `cat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             name: bucket.parentGroup.trim(),
-            description: 'Nhóm thư mục lưu trữ & tái sử dụng cho source ngoài kịch bản.',
+            description: 'Nhóm thư mục lưu trữ & tái sử dụng theo kịch bản và source dư.',
             parentId: null,
             createdAt: now,
           };
@@ -1139,19 +1523,24 @@ async function startServer() {
         }
 
         for (const vidId of bucket.videoIds) {
-          videoTargetFolder.set(vidId, leafCat.name);
+          const existingList = videoTargetFolders.get(vidId) ?? [];
+          if (!existingList.includes(leafCat.name)) {
+            existingList.push(leafCat.name);
+            videoTargetFolders.set(vidId, existingList);
+          }
         }
       }
 
       let updatedCount = 0;
-      state.videos = state.videos.map((v) => {
-        const assignedFolder = videoTargetFolder.get(v.id);
-        if (!assignedFolder) return v;
+      const applyFoldersToVideo = (v: VideoAsset): VideoAsset => {
+        const assignedFolders = videoTargetFolders.get(v.id);
+        if (!assignedFolders || assignedFolders.length === 0) return v;
         updatedCount += 1;
 
+        const primaryFolder = assignedFolders[0];
         const existingAnalysis = v.videoAnalysis;
         const nextCategories = Array.from(
-          new Set([assignedFolder, ...(existingAnalysis?.categories ?? [])]),
+          new Set([...assignedFolders, ...(existingAnalysis?.categories ?? [])]),
         );
 
         return {
@@ -1159,38 +1548,46 @@ async function startServer() {
           videoAnalysis: existingAnalysis
             ? {
                 ...existingAnalysis,
-                mainCategory: assignedFolder,
+                mainCategory: primaryFolder,
                 categories: nextCategories,
               }
             : {
-                overallDescription: 'Đã phân loại sơ bộ vào thư mục lưu trữ ngoài kịch bản.',
-                mainCategory: assignedFolder,
+                overallDescription: 'Đã phân loại sơ bộ vào thư mục theo kế hoạch chia kho.',
+                mainCategory: primaryFolder,
                 subcategories: [],
-                categories: [assignedFolder],
+                categories: nextCategories,
                 productsAppearing: ['Unknown'],
                 peopleAndActivities: 'Chưa quét khung hình AI',
                 locationEnvironment: 'Unknown',
                 cameraAnglesAndShots: 'Unknown',
                 visualStyle: 'Unknown',
                 potentialEditingUsage: ['Kho dự phòng ngoài kịch bản'],
-                tags: [assignedFolder],
+                tags: assignedFolders,
                 qualityObservations: 'Phân loại theo kế hoạch sắp xếp thư mục.',
                 confidenceScore: 0.8,
                 analyzedAt: now,
                 analysisMethod: 'sample-catalog',
               },
         };
-      });
+      };
+
+      state.videos = state.videos.map(applyFoldersToVideo);
+
+      const hasScaleIds = Boolean(includeScale) || buckets.some((b) => b.videoIds.some((id) => id.startsWith('vid_scale_')));
+      if (hasScaleIds) {
+        const currentScale = getScaleArchive(state.videos.length);
+        cachedScaleArchive = currentScale.map(applyFoldersToVideo);
+      }
 
       state.activity = [
         {
           id: `act_${Date.now()}`,
           timestamp: now,
-          action: 'Áp dụng Chia Thư mục Source dư',
+          action: 'Áp dụng Chia Thư mục 1 thể',
           targetTitle: `${updatedCount} video · ${buckets.length} thư mục`,
           targetId: 'categories',
           origin: 'uploaded' as const,
-          details: `Đã xếp ${updatedCount} video ngoài kịch bản vào ${buckets.length} thư mục lưu trữ khoa học (file gốc giữ nguyên).`,
+          details: `Đã xếp ${updatedCount} video vào ${buckets.length} thư mục lưu trữ khoa học (file gốc giữ nguyên).`,
         },
         ...state.activity,
       ].slice(0, 60);
@@ -1198,7 +1595,7 @@ async function startServer() {
       await storageAdapter.writeState(state);
       return res.json({
         categories: state.categories,
-        videos: state.videos,
+        videos: getEffectiveVideos(state.videos, Boolean(includeScale)),
         updatedCount,
       });
     } catch (error) {

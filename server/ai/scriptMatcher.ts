@@ -24,26 +24,88 @@ const SCRIPT_VI_SYNONYMS: Record<string, string[]> = {
   can: ['close', 'macro', 'chi tiet'],
   uom: ['try-on', 'tries', 'thu do', 'fitting'],
   thu: ['try-on', 'tries', 'fitting'],
-  xoay: ['turn', 'turning', '360'],
+  xoay: ['turn', 'turning', '360', 'turntable'],
   sao: ['rack', 'hanger', 'treo do'],
   dam: ['dress', 'skirt', 'vay'],
-  ao: ['blazer', 'coat', 'blouse', 'jacket', 'shirt', 'trench'],
-  vai: ['fabric', 'linen', 'wool', 'textile', 'chat lieu'],
+  vay: ['skirt', 'pleated', 'dress'],
+  ao: ['blazer', 'coat', 'blouse', 'jacket', 'shirt', 'trench', 'overcoat'],
+  khoac: ['coat', 'trench', 'blazer', 'overcoat'],
+  vai: ['fabric', 'linen', 'wool', 'textile', 'twill', 'weave'],
+  da: ['leather', 'wool', 'overcoat'],
+  len: ['wool', 'twill', 'overcoat'],
+  chi: ['stitching', 'seam', 'seams'],
+  duong: ['stitching', 'seam', 'seams'],
+  may: ['stitching', 'seam', 'seams'],
+  giay: ['sneaker', 'sneakers', 'footwear'],
+  sneaker: ['sneakers', 'footwear', 'leather'],
+  de: ['footwear', 'sneaker', 'turntable'],
   cua: ['outdoor', 'storefront', 'plaza', 'ngoai troi'],
+  ngoai: ['outdoor', 'lookbook', 'plaza', 'steps'],
+  bac: ['steps', 'architectural', 'outdoor'],
+  thang: ['steps', 'architectural', 'outdoor'],
+  pho: ['outdoor', 'lookbook', 'campaign'],
   phong: ['studio', 'indoor', 'room'],
-  do: ['red', 'crimson'],
+  do: ['red', 'crimson', 'outfit'],
   kem: ['cream', 'beige', 'ivory'],
   dien: ['phone', 'chat', 'comments', 'screen'],
+  binh: ['comment', 'chat', 'livestream'],
+  luan: ['comment', 'chat', 'livestream'],
+  live: ['livestream', 'presenter'],
+  livestream: ['livestream', 'presenter', 'session'],
+  mc: ['presenter', 'livestream'],
+  mau: ['model', 'try-on', 'silhouette'],
+  toan: ['full-body', 'wide', 'establishing'],
+  than: ['full-body', 'silhouette'],
+  ban: ['turntable', 'tabletop', 'pedestal'],
+  phu: ['accessories', 'footwear', 'sneaker'],
+  kien: ['accessories', 'footwear', 'sneaker'],
 };
 
-function scoreSegmentFallback(
+interface IndexedPoolEntry {
+  video: VideoAsset;
+  videoHay: string;
+  segments: Array<{
+    segmentId: string;
+    shotType: string;
+    durationSec: number;
+    hay: string;
+  }>;
+}
+
+function buildPoolIndex(pool: VideoAsset[]): IndexedPoolEntry[] {
+  return pool.map((vid) => ({
+    video: vid,
+    videoHay: normalizeText(
+      `${vid.filename} ${vid.relativePath ?? ''} ${vid.videoAnalysis?.overallDescription ?? ''} ${
+        vid.videoAnalysis?.mainCategory ?? ''
+      } ${vid.videoAnalysis?.productsAppearing.join(' ') ?? ''} ${
+        vid.videoAnalysis?.tags.join(' ') ?? ''
+      } ${vid.videoAnalysis?.locationEnvironment ?? ''}`,
+    ),
+    segments: vid.segments.map((seg) => ({
+      segmentId: seg.id,
+      shotType: seg.shotType,
+      durationSec: seg.durationSec,
+      hay: normalizeText(
+        `${vid.filename} ${vid.relativePath ?? ''} ${seg.title} ${seg.visualDescription} ${
+          seg.mainAction
+        } ${seg.category} ${seg.subcategory} ${seg.shotType} ${seg.cameraAngle} ${
+          seg.productsVisible.join(' ')
+        } ${seg.tags.join(' ')} ${vid.videoAnalysis?.locationEnvironment ?? ''}`,
+      ),
+    })),
+  }));
+}
+
+function scoreSegmentFallbackIndexed(
   scene: ScriptSceneRow,
-  videos: VideoAsset[],
+  index: IndexedPoolEntry[],
+  usedVideoIds?: Set<string>,
 ): Array<{ videoId: string; segmentId?: string; score: number; reason: string }> {
   const queryNorm = normalizeText(
     `${scene.location} ${scene.visualShot} ${scene.dialogue} ${scene.refCode} ${scene.character}`,
   );
-  const tokens = queryNorm.split(' ').filter((t) => t.length >= 2);
+  const tokens = Array.from(new Set(queryNorm.split(' ').filter((t) => t.length >= 2)));
   const expandedGroups = tokens.map((t) => [t, ...(SCRIPT_VI_SYNONYMS[t] ?? [])]);
 
   const candidates: Array<{
@@ -53,65 +115,77 @@ function scoreSegmentFallback(
     reason: string;
   }> = [];
 
-  for (const vid of videos) {
-    if (vid.isScaleArchive) continue;
+  for (const entry of index) {
+    const vid = entry.video;
+    if (vid.reviewStatus === 'rejected') continue;
 
-    if (vid.segments.length === 0) {
-      const hay = normalizeText(
-        `${vid.filename} ${vid.relativePath ?? ''} ${vid.videoAnalysis?.overallDescription ?? ''} ${
-          vid.videoAnalysis?.productsAppearing.join(' ') ?? ''
-        } ${vid.videoAnalysis?.tags.join(' ') ?? ''}`,
-      );
+    const freshnessBonus = usedVideoIds && !usedVideoIds.has(vid.id) ? 0.03 : 0;
+    const statusBonus =
+      vid.reviewStatus === 'approved' ? 0.02 : vid.reviewStatus === 'pending_analysis' ? -0.08 : 0;
+
+    if (entry.segments.length === 0) {
       let hits = 0;
       const matched: string[] = [];
       for (const group of expandedGroups) {
-        if (group.some((term) => hay.includes(term))) {
+        if (group.some((term) => entry.videoHay.includes(term))) {
           hits += 1;
           matched.push(group[0]);
         }
       }
       if (hits > 0) {
+        const score = Math.min(
+          0.9,
+          Math.max(0.25, 0.35 + (hits / Math.max(1, expandedGroups.length)) * 0.55 + freshnessBonus + statusBonus),
+        );
         candidates.push({
           videoId: vid.id,
-          score: Math.min(0.88, 0.35 + (hits / Math.max(1, expandedGroups.length)) * 0.55),
+          score: Number(score.toFixed(2)),
           reason: `Khớp tên tệp/mô tả (${Array.from(new Set(matched)).slice(0, 4).join(', ')})`,
         });
       }
       continue;
     }
 
-    for (const seg of vid.segments) {
-      const hay = normalizeText(
-        `${vid.filename} ${vid.relativePath ?? ''} ${seg.title} ${seg.visualDescription} ${
-          seg.mainAction
-        } ${seg.category} ${seg.subcategory} ${seg.shotType} ${seg.cameraAngle} ${
-          seg.productsVisible.join(' ')
-        } ${seg.tags.join(' ')} ${vid.videoAnalysis?.locationEnvironment ?? ''}`,
-      );
+    let bestForVideo: {
+      videoId: string;
+      segmentId: string;
+      score: number;
+      reason: string;
+    } | null = null;
+
+    for (const seg of entry.segments) {
       let hits = 0;
       const matched: string[] = [];
       for (const group of expandedGroups) {
-        if (group.some((term) => hay.includes(term))) {
+        if (group.some((term) => seg.hay.includes(term))) {
           hits += 1;
           matched.push(group[0]);
         }
       }
-      const durationBonus =
-        seg.durationSec >= scene.durationTargetSec ? 0.08 : 0;
-      if (hits > 0 || vid.segments.length > 0) {
-        const rawScore =
-          0.25 +
+      if (hits === 0) continue;
+
+      const durationBonus = seg.durationSec >= scene.durationTargetSec ? 0.08 : 0;
+      const rawScore = Math.min(
+        0.97,
+        0.25 +
           (hits / Math.max(1, expandedGroups.length)) * 0.65 +
-          durationBonus;
-        if (hits > 0) {
-          candidates.push({
-            videoId: vid.id,
-            segmentId: seg.id,
-            score: Math.min(0.95, Number(rawScore.toFixed(2))),
-            reason: `Khớp từ khóa (${Array.from(new Set(matched)).slice(0, 4).join(', ')}) · ${seg.shotType}`,
-          });
-        }
+          durationBonus +
+          freshnessBonus +
+          statusBonus,
+      );
+      const rounded = Number(rawScore.toFixed(2));
+      if (!bestForVideo || rounded > bestForVideo.score) {
+        bestForVideo = {
+          videoId: vid.id,
+          segmentId: seg.segmentId,
+          score: rounded,
+          reason: `Khớp từ khóa (${Array.from(new Set(matched)).slice(0, 4).join(', ')}) · ${seg.shotType}`,
+        };
       }
+    }
+
+    if (bestForVideo) {
+      candidates.push(bestForVideo);
     }
   }
 
@@ -122,39 +196,79 @@ function scoreSegmentFallback(
 export async function matchScriptScenesToSources(params: {
   script: VideoScriptProject;
   videos: VideoAsset[];
+  includeScaleArchive?: boolean;
+  usedVideoIds?: Set<string>;
 }): Promise<VideoScriptProject> {
-  const { script, videos } = params;
+  const { script, videos, includeScaleArchive = false, usedVideoIds } = params;
 
-  // Ưu tiên video đã phân tích hoặc video tải lên thực tế (không quét 1.000 mẫu giả lập trừ khi không có gì khác)
-  const pool = videos.filter((v) => !v.isScaleArchive);
+  const pool = includeScaleArchive ? videos : videos.filter((v) => !v.isScaleArchive);
   const validVideoMap = new Map(pool.map((v) => [v.id, v]));
   const validSegSet = new Set<string>();
   for (const v of pool) {
     for (const s of v.segments) validSegSet.add(s.id);
   }
 
-  const catalogEntries = pool
-    .filter((v) => v.segments.length > 0 || v.videoAnalysis !== null || v.origin === 'uploaded')
-    .slice(0, 45)
-    .map((v) => ({
-      videoId: v.id,
-      filename: v.filename,
-      folderPath: v.relativePath ?? '',
-      summary: v.videoAnalysis?.overallDescription ?? 'Chưa phân tích AI',
-      location: v.videoAnalysis?.locationEnvironment ?? 'Unknown',
-      products: v.videoAnalysis?.productsAppearing ?? [],
-      segments: v.segments.map((s) => ({
-        segmentId: s.id,
-        timecode: `${s.startTimecode}-${s.endTimecode}`,
-        durationSec: s.durationSec,
-        title: s.title,
-        visual: s.visualDescription,
-        action: s.mainAction,
-        shotType: s.shotType,
-        category: `${s.category}/${s.subcategory}`,
-        products: s.productsVisible,
-      })),
-    }));
+  const poolIndex = buildPoolIndex(pool);
+
+  // Pre-compute top ranked candidates for every scene across the full pool (scales to 1,000+ videos cleanly)
+  const fallbackByScene = new Map<
+    string,
+    Array<{ videoId: string; segmentId?: string; score: number; reason: string }>
+  >();
+  const topCandidateIds = new Set<string>();
+
+  for (const scene of script.scenes) {
+    const ranked = scoreSegmentFallbackIndexed(scene, poolIndex, usedVideoIds);
+    fallbackByScene.set(scene.id, ranked);
+    if (ranked[0] && usedVideoIds) {
+      usedVideoIds.add(ranked[0].videoId);
+    }
+    for (const hit of ranked) {
+      topCandidateIds.add(hit.videoId);
+    }
+  }
+
+  // Build concise Gemini catalog from top pre-ranked candidates + core non-scale videos (capped at 45)
+  const candidateVideos: VideoAsset[] = [];
+  const addedToCatalog = new Set<string>();
+  for (const id of topCandidateIds) {
+    const v = validVideoMap.get(id);
+    if (v && !addedToCatalog.has(v.id)) {
+      addedToCatalog.add(v.id);
+      candidateVideos.push(v);
+    }
+  }
+  for (const v of pool) {
+    if (candidateVideos.length >= 45) break;
+    if (
+      !addedToCatalog.has(v.id) &&
+      !v.isScaleArchive &&
+      (v.segments.length > 0 || v.videoAnalysis !== null || v.origin === 'uploaded')
+    ) {
+      addedToCatalog.add(v.id);
+      candidateVideos.push(v);
+    }
+  }
+
+  const catalogEntries = candidateVideos.slice(0, 45).map((v) => ({
+    videoId: v.id,
+    filename: v.filename,
+    folderPath: v.relativePath ?? '',
+    summary: v.videoAnalysis?.overallDescription ?? 'Chưa phân tích AI',
+    location: v.videoAnalysis?.locationEnvironment ?? 'Unknown',
+    products: v.videoAnalysis?.productsAppearing ?? [],
+    segments: v.segments.map((s) => ({
+      segmentId: s.id,
+      timecode: `${s.startTimecode}-${s.endTimecode}`,
+      durationSec: s.durationSec,
+      title: s.title,
+      visual: s.visualDescription,
+      action: s.mainAction,
+      shotType: s.shotType,
+      category: `${s.category}/${s.subcategory}`,
+      products: s.productsVisible,
+    })),
+  }));
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (apiKey && apiKey.trim() !== '' && apiKey !== 'MY_GEMINI_API_KEY' && catalogEntries.length > 0) {
@@ -183,7 +297,7 @@ ${JSON.stringify(
   })),
 )}
 
-KHO SOURCE HIỆN CÓ:
+KHO SOURCE HIỆN CÓ (${pool.length} video tổng, đang hiển thị ${catalogEntries.length} ứng viên tiêu biểu):
 ${JSON.stringify(catalogEntries)}
 
 QUY TẮC BẮT BUỘC:
@@ -236,7 +350,7 @@ QUY TẮC BẮT BUỘC:
 
         const aiMap = new Map(parsed.matches.map((m) => [m.sceneId, m]));
         const nextScenes: ScriptSceneRow[] = script.scenes.map((scene) => {
-          const fallbackList = scoreSegmentFallback(scene, pool);
+          const fallbackList = fallbackByScene.get(scene.id) ?? [];
           const aiHit = aiMap.get(scene.id);
           const validVid = aiHit?.videoId && validVideoMap.has(aiHit.videoId);
           const validSeg =
@@ -288,7 +402,7 @@ QUY TẮC BẮT BUỘC:
 
   // Deterministic keyword/duration fallback
   const nextScenes = script.scenes.map((scene) => {
-    const candidates = scoreSegmentFallback(scene, pool);
+    const candidates = fallbackByScene.get(scene.id) ?? [];
     if (candidates[0]) {
       return {
         ...scene,

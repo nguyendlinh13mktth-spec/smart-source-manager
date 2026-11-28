@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderOpen, Play, RotateCcw, Sparkles, X } from 'lucide-react';
+import { Folder, FolderOpen, Layers, Play, RotateCcw, X } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type { SceneSegment, VideoAsset } from '../types/media';
 import { formatTimecode } from '../types/media';
@@ -189,21 +189,21 @@ export function ClassificationFolderStage({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040614]/85 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label="Hiệu ứng phân chia video vào thư mục"
     >
-      <div className="relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#0D131F] shadow-2xl">
+      <div className="lux-modal relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl">
         {/* Header Modal */}
-        <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Sparkles className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+        <div className="flex items-center justify-between gap-4 border-b border-amber-200/[0.08] px-6 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <Layers className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
             <div className="min-w-0">
-              <h2 className="truncate text-sm font-semibold text-white">
+              <h2 className="truncate font-display text-xl font-medium text-amber-50">
                 Phân chia &amp; Đóng gói Video vào Thư mục Danh mục
               </h2>
-              <p className="truncate text-xs text-slate-400">
+              <p className="truncate text-xs text-slate-400 tabular-nums">
                 {video.filename} · {video.segments.length} phân cảnh · {folderBuckets.length} thư mục đích
               </p>
             </div>
@@ -214,9 +214,9 @@ export function ClassificationFolderStage({
               <button
                 type="button"
                 onClick={() => setRunKey((k) => k + 1)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-white transition-colors"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
               >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Phát lại hiệu ứng</span>
               </button>
             )}
@@ -224,9 +224,9 @@ export function ClassificationFolderStage({
               type="button"
               aria-label="Đóng cửa sổ"
               onClick={onClose}
-              className="rounded-md border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white"
+              className="lux-btn-ghost rounded-lg p-1.5 text-slate-400 hover:text-white"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </div>
         </div>
@@ -248,9 +248,9 @@ export function ClassificationFolderStage({
                 duration: phase === 'analyzing' ? 1.4 : 0.45,
                 repeat: phase === 'analyzing' ? Infinity : 0,
               }}
-              className="relative w-full max-w-sm overflow-hidden rounded-lg border border-sky-500/50 bg-[#111827] p-3 shadow-lg"
+              className="lux-glass relative w-full max-w-sm overflow-hidden rounded-2xl border-amber-300/35 p-3.5"
             >
-              <div className="relative aspect-video w-full overflow-hidden rounded bg-slate-950">
+              <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#05060E]">
                 {video.thumbnailUrl ? (
                   <img
                     src={video.thumbnailUrl}
@@ -264,16 +264,16 @@ export function ClassificationFolderStage({
                   </div>
                 )}
 
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/85 to-transparent" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#05060D]/90 to-transparent" />
                 <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-xs">
                   <span className="truncate font-medium text-white">{video.filename}</span>
-                  <span className="ml-2 shrink-0 font-mono text-[11px] text-sky-300 tabular-nums">
+                  <span className="ml-2 shrink-0 text-[11px] font-medium text-amber-200 tabular-nums">
                     {formatTimecode(video.metadata.durationSec)}
                   </span>
                 </div>
               </div>
 
-              <div className="mt-2.5 flex items-center justify-between text-xs">
+              <div className="mt-3 flex items-center justify-between text-xs">
                 <span className="text-slate-300">
                   {phase === 'analyzing'
                     ? 'AI đang đọc khung hình & tách phân cảnh...'
@@ -283,7 +283,7 @@ export function ClassificationFolderStage({
                         ? 'Đang thả từng đoạn cảnh vào thư mục phù hợp...'
                         : 'Đã phân loại xong toàn bộ phân cảnh vào thư mục'}
                 </span>
-                <span className="font-mono text-[11px] text-sky-400 tabular-nums">
+                <span className="text-[11px] font-medium text-amber-200 tabular-nums">
                   {video.segments.length} đoạn
                 </span>
               </div>
@@ -321,9 +321,9 @@ export function ClassificationFolderStage({
                       ease: [0.16, 1, 0.3, 1],
                     }}
                     style={{ position: 'absolute', top: 0, left: 0 }}
-                    className="pointer-events-none z-30 w-38 overflow-hidden rounded-md border border-sky-400 bg-[#161E2E] p-1.5 shadow-xl"
+                    className="lux-modal pointer-events-none z-30 w-38 overflow-hidden rounded-lg border-amber-300/60 p-1.5 shadow-xl"
                   >
-                    <div className="aspect-video w-full overflow-hidden rounded bg-slate-900">
+                    <div className="aspect-video w-full overflow-hidden rounded bg-[#05060E]">
                       {f.segment.thumbnailUrl && (
                         <img
                           src={f.segment.thumbnailUrl}
@@ -333,7 +333,7 @@ export function ClassificationFolderStage({
                         />
                       )}
                     </div>
-                    <div className="mt-1 truncate text-[10px] font-medium text-white">
+                    <div className="mt-1 truncate text-[10px] font-medium text-amber-100 tabular-nums">
                       {f.segment.startTimecode}–{f.segment.endTimecode}
                     </div>
                   </motion.div>
@@ -362,12 +362,12 @@ export function ClassificationFolderStage({
                       : { scale: 1, y: 0 }
                   }
                   transition={{ duration: 0.36 }}
-                  className={`group relative flex flex-col rounded-lg border p-3.5 text-left transition-colors ${
+                  className={`group relative flex flex-col rounded-xl border p-4 text-left transition-all ${
                     isSelected
-                      ? 'border-sky-400 bg-sky-500/10'
+                      ? 'border-amber-300/60 bg-amber-300/[0.1] shadow-[0_0_20px_rgba(245,158,11,0.12)]'
                       : isCatching
-                        ? 'border-emerald-400/80 bg-emerald-500/10'
-                        : 'border-slate-800 bg-[#111827] hover:border-slate-700'
+                        ? 'border-emerald-400/60 bg-emerald-400/[0.1]'
+                        : 'lux-glass-subtle hover:border-amber-200/25'
                   }`}
                 >
                   {/* Nắp thư mục mở ra khi hứng clip rơi vào (giống nắp hộp quà) */}
@@ -380,25 +380,26 @@ export function ClassificationFolderStage({
                       {isCatching || caught.length > 0 ? (
                         <FolderOpen
                           className={`h-5 w-5 shrink-0 ${
-                            isCatching ? 'text-emerald-400' : 'text-sky-400'
+                            isCatching ? 'text-emerald-400' : 'text-amber-300'
                           }`}
+                          strokeWidth={1.5}
                           aria-hidden="true"
                         />
                       ) : (
-                        <Folder className="h-5 w-5 shrink-0 text-slate-400" aria-hidden="true" />
+                        <Folder className="h-5 w-5 shrink-0 text-slate-400" strokeWidth={1.5} aria-hidden="true" />
                       )}
-                      <span className="truncate text-xs font-semibold text-white">
+                      <span className="truncate text-xs font-semibold text-amber-50">
                         {bucket.name}
                       </span>
                     </div>
 
-                    <span className="font-mono text-xs font-semibold text-sky-400 tabular-nums shrink-0">
+                    <span className="text-xs font-semibold text-amber-200 tabular-nums shrink-0">
                       {caught.length}/{bucket.segments.length}
                     </span>
                   </motion.div>
 
                   {/* Xấp khung hình nhỏ đã rơi vào trong thư mục */}
-                  <div className="mt-3 flex min-h-12 items-center gap-1.5 overflow-hidden rounded border border-slate-800/90 bg-slate-950/70 p-1.5">
+                  <div className="mt-3 flex min-h-12 items-center gap-1.5 overflow-hidden rounded-lg bg-[#05060E]/65 p-1.5">
                     {caught.length === 0 ? (
                       <span className="w-full text-center text-[11px] text-slate-500">
                         {phase === 'analyzing' ? 'Đang chờ...' : 'Đang hứng phân cảnh...'}
@@ -410,7 +411,7 @@ export function ClassificationFolderStage({
                           initial={{ scale: 0.5, y: -16, opacity: 0 }}
                           animate={{ scale: 1, y: 0, opacity: 1 }}
                           transition={{ type: 'spring', stiffness: 360, damping: 22 }}
-                          className="relative h-10 w-16 shrink-0 overflow-hidden rounded border border-slate-700 bg-slate-900"
+                          className="relative h-10 w-16 shrink-0 overflow-hidden rounded-md border border-amber-200/[0.1] bg-[#07091A]"
                         >
                           {seg.thumbnailUrl && (
                             <img
@@ -420,14 +421,14 @@ export function ClassificationFolderStage({
                               className="h-full w-full object-cover"
                             />
                           )}
-                          <span className="absolute right-0.5 bottom-0.5 rounded bg-black/80 px-1 font-mono text-[9px] text-slate-100 tabular-nums">
+                          <span className="absolute right-0.5 bottom-0.5 rounded bg-[#05060D]/85 px-1 text-[9px] text-amber-100 tabular-nums">
                             {seg.startTimecode}
                           </span>
                         </motion.div>
                       ))
                     )}
                     {caught.length > 4 && (
-                      <span className="font-mono text-[11px] text-slate-400 pl-1">
+                      <span className="text-[11px] text-slate-400 pl-1 tabular-nums">
                         +{caught.length - 4}
                       </span>
                     )}
@@ -439,10 +440,10 @@ export function ClassificationFolderStage({
 
           {/* 3. Xem nhanh các phân cảnh nằm trong thư mục đang chọn */}
           {activeBucket && (
-            <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-                <div className="text-xs font-semibold text-white">
-                  Bên trong thư mục: <span className="text-sky-400">{activeBucket.name}</span>
+            <div className="lux-glass rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/[0.08] pb-3">
+                <div className="text-xs font-medium text-amber-50">
+                  Bên trong thư mục: <span className="text-amber-200">{activeBucket.name}</span>
                 </div>
                 <button
                   type="button"
@@ -450,7 +451,7 @@ export function ClassificationFolderStage({
                     const baseCat = activeBucket.name.split(' / ')[0];
                     onFilterByCategory(baseCat);
                   }}
-                  className="text-xs font-medium text-sky-400 hover:text-sky-300"
+                  className="text-xs font-medium text-amber-200 hover:text-amber-100 transition-colors"
                 >
                   Lọc Kho Video theo thư mục này
                 </button>
@@ -461,14 +462,14 @@ export function ClassificationFolderStage({
                   Video này được gắn vào thư mục ở cấp độ toàn video.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-800/70">
+                <div className="divide-y divide-amber-200/[0.06]">
                   {activeBucket.segments.map((seg) => (
                     <div
                       key={seg.id}
-                      className="flex flex-wrap items-center justify-between gap-3 py-2 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs"
                     >
                       <div className="min-w-0 flex-1">
-                        <span className="font-mono font-semibold text-sky-400 tabular-nums">
+                        <span className="font-semibold text-amber-200 tabular-nums">
                           {seg.startTimecode}–{seg.endTimecode}
                         </span>
                         <span className="mx-2 text-slate-600">·</span>
@@ -478,9 +479,9 @@ export function ClassificationFolderStage({
                       <button
                         type="button"
                         onClick={() => onOpenSegment(video.id, seg.id)}
-                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 hover:border-sky-500/50 hover:text-white"
+                        className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
                       >
-                        <Play className="h-3 w-3" aria-hidden="true" />
+                        <Play className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
                         <span>Mở cảnh này</span>
                       </button>
                     </div>

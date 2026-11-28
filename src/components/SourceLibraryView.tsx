@@ -21,7 +21,6 @@ import {
   Play,
   RefreshCw,
   Search,
-  Sparkles,
   Square,
   Upload,
 } from 'lucide-react';
@@ -34,6 +33,7 @@ import type {
   VideoScriptProject,
 } from '../types/media';
 import { formatFileSize, formatTimecode } from '../types/media';
+import { buildFolderDistributionPlan } from '../utils/folderSplitPreview';
 import {
   REVIEW_STATUS_LABELS,
   searchSegmentsAcrossLibrary,
@@ -44,9 +44,12 @@ import { StatusText } from './StatusText';
 interface SourceLibraryViewProps {
   videos: VideoAsset[];
   categories: CategoryNode[];
+  scripts?: VideoScriptProject[];
   activeScript?: VideoScriptProject | null;
   initialSearchQuery?: string;
   initialCategoryFilter?: string;
+  initialScriptScope?: ScriptScopeMode;
+  initialScopeTarget?: 'single' | 'all';
   includeScaleArchive: boolean;
   onToggleScaleArchive: (next: boolean) => void;
   analyzingVideoIds: string[];
@@ -61,144 +64,21 @@ interface SourceLibraryViewProps {
   onOpenFolderStage: (videoId: string) => void;
   onRunVisualBatch: (videoIds: string[]) => void;
   onAutoMatchAndOpenScript?: (scriptId: string) => Promise<void>;
+  onAutoMatchInLibrary?: (target: 'single' | 'all', scriptId?: string) => Promise<void>;
+  onOpenScriptsStep?: () => void;
+  onOpenReviewStep?: () => void;
   onOrganizeUnusedSources?: (scriptId: string) => Promise<UnusedOrganizationPlan>;
+  onOrganizeBatchFolders?: (params: {
+    scriptIds?: string[];
+    includeMatchedScripts?: boolean;
+  }) => Promise<UnusedOrganizationPlan>;
   onApplyFolderPlan?: (buckets: UnusedFolderBucket[]) => Promise<number>;
 }
 
-type SearchMode = 'videos' | 'segments';
-type SortField = 'uploadedAt' | 'duration' | 'filename' | 'status';
-type ViewLayout = 'grid' | 'table';
-type ScriptScopeMode = 'all' | 'matched_script' | 'unused_organize';
-
-function buildLocalUnusedPlan(
-  script: VideoScriptProject,
-  videos: VideoAsset[],
-): UnusedOrganizationPlan {
-  const usedIds = new Set(
-    script.scenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
-  );
-  const unused = videos.filter((v) => !v.isScaleArchive && !usedIds.has(v.id));
-  const map = new Map<string, UnusedFolderBucket>();
-
-  const classify = (v: VideoAsset) => {
-    if (v.reviewStatus === 'rejected') {
-      return {
-        folderName: 'Archive_Loi_Ky_Thuat',
-        parentGroup: '04 · Cần loại / Lưu tạm',
-        reason: 'Clip bị đánh dấu Từ chối — tách riêng để không lẫn vào source dựng.',
-        reusableFor: 'Chỉ lưu trữ tham khảo kỹ thuật',
-      };
-    }
-    if (v.reviewStatus === 'pending_analysis' || !v.videoAnalysis) {
-      return {
-        folderName: 'Cho_AI_Quet_Phan_Loai',
-        parentGroup: '03 · Hàng chờ xử lý',
-        reason: 'Chưa qua AI phân tích nên chưa rõ nội dung để ghép kịch bản.',
-        reusableFor: 'Chạy AI phân tách cảnh trước khi dùng',
-      };
-    }
-    const va = v.videoAnalysis;
-    const blob = [
-      v.filename,
-      va.mainCategory,
-      va.overallDescription,
-      ...va.subcategories,
-      ...va.tags,
-      ...v.segments.map((s) => `${s.subcategory} ${s.shotType} ${s.tags.join(' ')}`),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    if (
-      blob.includes('fabric') ||
-      blob.includes('macro') ||
-      blob.includes('texture') ||
-      blob.includes('close-up') ||
-      blob.includes('stitching')
-    ) {
-      return {
-        folderName: 'BRoll_Can_Chat_Lieu',
-        parentGroup: '01 · Kho Dự phòng Tái sử dụng',
-        reason: 'Cảnh macro cận vải & đường may — dùng làm B-roll chèn phủ giọng cho các clip sau.',
-        reusableFor: 'B-Roll nhấn chất lượng sản phẩm',
-      };
-    }
-    if (
-      va.mainCategory.toLowerCase().includes('footwear') ||
-      va.mainCategory.toLowerCase().includes('accessories') ||
-      blob.includes('turntable') ||
-      blob.includes('sneaker') ||
-      blob.includes('handbag')
-    ) {
-      return {
-        folderName: 'Phu_Kien_San_Pham_360',
-        parentGroup: '01 · Kho Dự phòng Tái sử dụng',
-        reason: 'Clip quay sản phẩm/phụ kiện độc lập, dùng được cho video ads hoặc phối đồ kỳ sau.',
-        reusableFor: 'Clip quảng cáo sản phẩm & phối đồ',
-      };
-    }
-    if (
-      va.mainCategory.toLowerCase().includes('livestream') ||
-      blob.includes('livestream') ||
-      blob.includes('comment') ||
-      blob.includes('presenter')
-    ) {
-      return {
-        folderName: 'Livestream_Tu_Van_FAQ',
-        parentGroup: '01 · Kho Dự phòng Tái sử dụng',
-        reason: 'Đoạn MC dẫn và tư vấn size/chat không dùng trong kịch bản này.',
-        reusableFor: 'Reels tư vấn & hook Q&A',
-      };
-    }
-    if (
-      va.mainCategory.toLowerCase().includes('editorial') ||
-      blob.includes('outdoor') ||
-      blob.includes('lookbook') ||
-      blob.includes('campaign')
-    ) {
-      return {
-        folderName: 'Lookbook_Ngoai_Troi_Campaign',
-        parentGroup: '02 · Kho Thương hiệu & Lookbook',
-        reason: 'Cảnh ngoại cảnh/campaign góc rộng dư — giữ làm intro hoặc recap bộ sưu tập.',
-        reusableFor: 'Intro mở đầu & banner chiến dịch',
-      };
-    }
-    return {
-      folderName: 'TryOn_Mau_Trang_Phuc',
-      parentGroup: '01 · Kho Dự phòng Tái sử dụng',
-      reason: 'Clip người mẫu mặc thử và xoay dáng dư từ buổi quay.',
-      reusableFor: 'Video review mẫu lẻ trên TikTok / Reels',
-    };
-  };
-
-  for (const vid of unused) {
-    const rule = classify(vid);
-    const key = `${rule.parentGroup}::${rule.folderName}`;
-    const existing = map.get(key);
-    if (existing) {
-      existing.videoIds.push(vid.id);
-    } else {
-      map.set(key, {
-        id: `ufb_local_${map.size + 1}`,
-        folderName: rule.folderName,
-        parentGroup: rule.parentGroup,
-        reason: rule.reason,
-        reusableFor: rule.reusableFor,
-        videoIds: [vid.id],
-      });
-    }
-  }
-
-  return {
-    scriptId: script.id,
-    generatedAt: new Date().toISOString(),
-    method: 'smart-rules',
-    totalUnusedCount: unused.length,
-    buckets: Array.from(map.values()).sort(
-      (a, b) => a.parentGroup.localeCompare(b.parentGroup) || b.videoIds.length - a.videoIds.length,
-    ),
-  };
-}
+export type SearchMode = 'videos' | 'segments';
+export type SortField = 'uploadedAt' | 'duration' | 'filename' | 'status';
+export type ViewLayout = 'grid' | 'table';
+export type ScriptScopeMode = 'all' | 'matched_script' | 'unused_organize';
 
 const EXAMPLE_SEGMENT_QUERIES = [
   'người mẫu xoay người giới thiệu trang phục',
@@ -212,9 +92,12 @@ const PAGE_SIZE = 24;
 export function SourceLibraryView({
   videos,
   categories,
+  scripts = [],
   activeScript = null,
   initialSearchQuery = '',
   initialCategoryFilter = 'all',
+  initialScriptScope = 'all',
+  initialScopeTarget,
   includeScaleArchive,
   onToggleScaleArchive,
   analyzingVideoIds,
@@ -229,7 +112,11 @@ export function SourceLibraryView({
   onOpenFolderStage,
   onRunVisualBatch,
   onAutoMatchAndOpenScript,
+  onAutoMatchInLibrary,
+  onOpenScriptsStep,
+  onOpenReviewStep,
   onOrganizeUnusedSources,
+  onOrganizeBatchFolders,
   onApplyFolderPlan,
 }: SourceLibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -237,12 +124,19 @@ export function SourceLibraryView({
   const [folderMode, setFolderMode] = useState<'link' | 'upload'>('link');
   const [localPathInput, setLocalPathInput] = useState('');
   const [showPathScanner, setShowPathScanner] = useState(false);
-  const [scriptScope, setScriptScope] = useState<ScriptScopeMode>('all');
+  const [scriptScope, setScriptScope] = useState<ScriptScopeMode>(initialScriptScope);
+  const [scopeTarget, setScopeTarget] = useState<'single' | 'all'>(
+    initialScopeTarget ?? (scripts.length > 1 ? 'all' : 'single'),
+  );
+  const [includeMatchedInPlan, setIncludeMatchedInPlan] = useState<boolean>(scripts.length > 1);
   const [isApplyingToScript, setIsApplyingToScript] = useState(false);
+  const [stepActionNotice, setStepActionNotice] = useState<string | null>(null);
+  const [showMetaDetails, setShowMetaDetails] = useState(false);
   const [aiUnusedPlan, setAiUnusedPlan] = useState<UnusedOrganizationPlan | null>(null);
   const [isOrganizingUnused, setIsOrganizingUnused] = useState(false);
   const [isApplyingFolders, setIsApplyingFolders] = useState(false);
   const [folderPlanNotice, setFolderPlanNotice] = useState<string | null>(null);
+  const [expandedBucketIds, setExpandedBucketIds] = useState<Set<string>>(new Set());
   const aiPlanCacheRef = useRef<Map<string, UnusedOrganizationPlan>>(new Map());
   const [searchMode, setSearchMode] = useState<SearchMode>('videos');
   const [query, setQuery] = useState(initialSearchQuery);
@@ -277,19 +171,39 @@ export function SourceLibraryView({
     return Array.from(shotSet).sort();
   }, [videos]);
 
+  useEffect(() => {
+    setScriptScope(initialScriptScope);
+  }, [initialScriptScope]);
+
+  useEffect(() => {
+    if (initialScopeTarget) {
+      setScopeTarget(initialScopeTarget);
+      if (initialScopeTarget === 'all') {
+        setIncludeMatchedInPlan(true);
+      }
+    }
+  }, [initialScopeTarget]);
+
+  const effectiveTargetScripts = useMemo(() => {
+    if (scopeTarget === 'all' && scripts.length > 0) return scripts;
+    if (activeScript) return [activeScript];
+    return scripts.slice(0, 1);
+  }, [scopeTarget, scripts, activeScript]);
+
   const scriptSummary = useMemo(() => {
-    if (!activeScript) return null;
+    if (effectiveTargetScripts.length === 0) return null;
+    const allScenes = effectiveTargetScripts.flatMap((s) => s.scenes);
     const locations = Array.from(
-      new Set(activeScript.scenes.map((s) => s.location.trim()).filter(Boolean)),
+      new Set(allScenes.map((s) => s.location.trim()).filter(Boolean)),
     );
     const refs = Array.from(
-      new Set(activeScript.scenes.map((s) => s.refCode.trim()).filter(Boolean)),
+      new Set(allScenes.map((s) => s.refCode.trim()).filter(Boolean)),
     );
     const matchedIds = new Set(
-      activeScript.scenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
+      allScenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
     );
     const tokenSet = new Set<string>();
-    const rawTokens = activeScript.scenes
+    const rawTokens = allScenes
       .map((s) => `${s.location} ${s.visualShot} ${s.dialogue} ${s.refCode}`)
       .join(' ')
       .toLowerCase()
@@ -312,23 +226,40 @@ export function SourceLibraryView({
       if (tokenSet.has(k)) extras.forEach((e) => tokenSet.add(e));
     }
     return {
+      totalScenes: allScenes.length,
       locations,
       refs,
       matchedIds,
       tokens: Array.from(tokenSet),
     };
-  }, [activeScript]);
+  }, [effectiveTargetScripts]);
 
   const localUnusedPlan = useMemo(() => {
-    if (!activeScript) return null;
-    return buildLocalUnusedPlan(activeScript, videos);
-  }, [activeScript, videos]);
+    if (effectiveTargetScripts.length === 0) return null;
+    return buildFolderDistributionPlan(
+      effectiveTargetScripts,
+      videos,
+      includeMatchedInPlan,
+      includeScaleArchive,
+    );
+  }, [effectiveTargetScripts, videos, includeMatchedInPlan, includeScaleArchive]);
 
   const unusedSignature = useMemo(() => {
-    if (!activeScript || !localUnusedPlan) return '';
-    const ids = localUnusedPlan.buckets.flatMap((b) => b.videoIds).sort().join(',');
-    return `${activeScript.id}::${ids}`;
-  }, [activeScript, localUnusedPlan]);
+    if (effectiveTargetScripts.length === 0 || !localUnusedPlan) return '';
+    const scriptKey = effectiveTargetScripts.map((s) => s.id).join(',');
+    const bucketSummary = localUnusedPlan.buckets
+      .map((b) => `${b.id}:${b.videoIds.length}`)
+      .join('|');
+    return `${scriptKey}::${includeMatchedInPlan ? '1' : '0'}::${
+      includeScaleArchive ? '1k' : 'base'
+    }::${videos.length}::${bucketSummary}`;
+  }, [
+    effectiveTargetScripts,
+    localUnusedPlan,
+    includeMatchedInPlan,
+    includeScaleArchive,
+    videos.length,
+  ]);
 
   useEffect(() => {
     setFolderPlanNotice(null);
@@ -343,8 +274,7 @@ export function SourceLibraryView({
   useEffect(() => {
     if (
       scriptScope !== 'unused_organize' ||
-      !activeScript ||
-      !onOrganizeUnusedSources ||
+      effectiveTargetScripts.length === 0 ||
       !unusedSignature ||
       !localUnusedPlan ||
       localUnusedPlan.totalUnusedCount === 0
@@ -356,10 +286,23 @@ export function SourceLibraryView({
     }
 
     let cancelled = false;
+    const runFetch = async () => {
+      if (onOrganizeBatchFolders) {
+        return onOrganizeBatchFolders({
+          scriptIds: effectiveTargetScripts.map((s) => s.id),
+          includeMatchedScripts: includeMatchedInPlan,
+        });
+      }
+      if (onOrganizeUnusedSources && effectiveTargetScripts[0]) {
+        return onOrganizeUnusedSources(effectiveTargetScripts[0].id);
+      }
+      return null;
+    };
+
     setIsOrganizingUnused(true);
-    void onOrganizeUnusedSources(activeScript.id)
+    void runFetch()
       .then((plan) => {
-        if (cancelled) return;
+        if (cancelled || !plan) return;
         aiPlanCacheRef.current.set(unusedSignature, plan);
         setAiUnusedPlan(plan);
       })
@@ -373,20 +316,30 @@ export function SourceLibraryView({
     return () => {
       cancelled = true;
     };
-  }, [scriptScope, activeScript, onOrganizeUnusedSources, unusedSignature, localUnusedPlan]);
+  }, [
+    scriptScope,
+    effectiveTargetScripts,
+    includeMatchedInPlan,
+    onOrganizeBatchFolders,
+    onOrganizeUnusedSources,
+    unusedSignature,
+    localUnusedPlan,
+  ]);
 
   const effectiveUnusedPlan = useMemo(() => {
-    if (!activeScript) return null;
-    if (aiUnusedPlan && aiUnusedPlan.scriptId === activeScript.id) return aiUnusedPlan;
+    if (effectiveTargetScripts.length === 0) return null;
+    if (aiUnusedPlan) return aiUnusedPlan;
     return localUnusedPlan;
-  }, [activeScript, localUnusedPlan, aiUnusedPlan]);
+  }, [effectiveTargetScripts, localUnusedPlan, aiUnusedPlan]);
 
   const videoMap = useMemo(() => new Map(videos.map((v) => [v.id, v])), [videos]);
 
   const matchedByScriptCount = useMemo(() => {
     if (!scriptSummary) return 0;
-    return videos.filter((v) => !v.isScaleArchive && scriptSummary.matchedIds.has(v.id)).length;
-  }, [videos, scriptSummary]);
+    return videos.filter(
+      (v) => (includeScaleArchive || !v.isScaleArchive) && scriptSummary.matchedIds.has(v.id),
+    ).length;
+  }, [videos, scriptSummary, includeScaleArchive]);
 
   const unusedByScriptCount = effectiveUnusedPlan?.totalUnusedCount ?? 0;
 
@@ -612,145 +565,38 @@ export function SourceLibraryView({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Ngữ cảnh lọc Source theo Kịch bản đang mở ở Bước 01 */}
-      {activeScript && scriptSummary && (
-        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-                <span className="font-semibold text-white">Đang lọc Source theo Kịch bản:</span>
-                <span className="truncate font-medium text-sky-300">{activeScript.title}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
-                {scriptSummary.locations.length > 0 && (
-                  <span>Bối cảnh cần: {scriptSummary.locations.slice(0, 5).join(' · ')}</span>
-                )}
-                {scriptSummary.refs.length > 0 && (
-                  <span className="font-mono text-violet-300">
-                    Mã Ref: {scriptSummary.refs.join(', ')}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {onAutoMatchAndOpenScript && (
-              <button
-                type="button"
-                disabled={isApplyingToScript}
-                title="Quét lại toàn bộ video đang có (kể cả video mới nạp) để AI tự điền clip gợi ý vào từng dòng Cảnh của Kịch bản ở Bước 01 — không cắt nối file video."
-                onClick={async () => {
-                  setIsApplyingToScript(true);
-                  try {
-                    await onAutoMatchAndOpenScript(activeScript.id);
-                  } finally {
-                    setIsApplyingToScript(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60 shrink-0"
-              >
-                <span>
-                  {isApplyingToScript
-                    ? 'Đang xếp vào Kịch bản...'
-                    : 'AI Xếp Source vào Bảng Kịch bản'}
-                </span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          {/* Bộ chuyển 3 chế độ lọc rõ ràng: Tất cả / Khớp Kịch bản / Source dư gợi ý chia Thư mục */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-500/20 pt-2.5">
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-700/80 bg-slate-950/90 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setScriptScope('all');
-                  setPage(1);
-                }}
-                className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  scriptScope === 'all'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Tất cả kho ({videos.length})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setScriptScope('matched_script');
-                  setSearchMode('videos');
-                  setPage(1);
-                }}
-                className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  scriptScope === 'matched_script'
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Dùng cho Kịch bản ({matchedByScriptCount})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setScriptScope('unused_organize');
-                  setSearchMode('videos');
-                }}
-                className={`inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  scriptScope === 'unused_organize'
-                    ? 'bg-amber-400 text-slate-950 font-semibold'
-                    : 'text-amber-300 hover:bg-amber-500/10'
-                }`}
-              >
-                <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Source dư · Gợi ý chia Thư mục ({unusedByScriptCount})</span>
-              </button>
-            </div>
-
-            <span className="text-[11px] text-slate-400">
-              {scriptScope === 'unused_organize'
-                ? 'Tự gom các clip ngoài kịch bản vào cấu trúc thư mục tái sử dụng — tệp gốc vẫn giữ nguyên.'
-                : 'Chọn "Source dư · Gợi ý chia Thư mục" để sắp xếp gọn các clip không dùng hết trong kịch bản.'}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Vùng tải lên nhiều video hoặc quét cả thư mục */}
-      <div
+    <div className="space-y-6">
+      {/* Khu vực Nguồn Video & Chia Thư mục hợp nhất */}
+      <section
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragging(true);
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`rounded-lg border border-dashed px-5 py-4 space-y-3 transition-colors ${
+        className={`rounded-2xl p-6 lg:p-8 space-y-6 transition-all ${
           isDragging
-            ? 'border-sky-400 bg-sky-500/10'
-            : 'border-slate-700/80 bg-[#111827] hover:border-slate-600'
+            ? 'lux-glass border-amber-300/60 bg-amber-300/[0.08]'
+            : 'lux-glass'
         }`}
       >
+        {/* Hàng trên: Chọn nguồn video gốc */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-sky-400">
-              <Upload className="h-5 w-5" aria-hidden="true" />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-3">
+              <h2 className="font-display text-xl lg:text-2xl font-medium text-amber-50">
+                Nguồn Video &amp; Chia Thư mục
+              </h2>
+              <span className="text-xs text-slate-400 tabular-nums">
+                {videos.length.toLocaleString('vi-VN')} video
+              </span>
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-medium text-slate-100">
-                Tải lên Video hoặc Quét cả Thư mục Nguồn (MP4, MOV, AVI, MKV, WEBM)
-              </div>
-              <p className="text-xs text-slate-400">
-                {uploadStatusText ||
-                  'Kéo thả thư mục/tệp vào đây, chọn cả thư mục từ máy tính (không cần upload file nặng) hoặc quét theo đường dẫn trên Windows Local.'}
-              </p>
-            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              {uploadStatusText || 'Kéo thả video hoặc thư mục vào đây, hoặc chọn từ máy — tệp gốc luôn được giữ nguyên.'}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <input
               ref={fileInputRef}
               type="file"
@@ -780,63 +626,62 @@ export function SourceLibraryView({
 
             <button
               type="button"
-              disabled={isUploading}
-              onClick={() => folderInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-sky-400/50 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-60 transition-colors whitespace-nowrap"
+              onClick={() => {
+                onToggleScaleArchive(!includeScaleArchive);
+                setPage(1);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                includeScaleArchive
+                  ? 'border-amber-300/45 bg-amber-300/[0.12] text-amber-100'
+                  : 'lux-btn-ghost text-slate-300'
+              }`}
             >
-              <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isUploading ? 'Đang quét...' : 'Chọn cả Thư mục'}</span>
+              <Database className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} aria-hidden="true" />
+              <span>{includeScaleArchive ? 'Kho 1.000: Bật' : 'Bật kho 1.000'}</span>
             </button>
+
+            <select
+              aria-label="Chế độ khi chọn thư mục"
+              value={folderMode}
+              onChange={(e) => setFolderMode(e.target.value as 'link' | 'upload')}
+              className="lux-input rounded-lg px-2.5 py-1.5 text-xs text-slate-300"
+            >
+              <option value="link">Liên kết nhanh</option>
+              <option value="upload">Tải lên máy chủ</option>
+            </select>
 
             <button
               type="button"
               onClick={() => setShowPathScanner((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 showPathScanner
-                  ? 'border-sky-500/50 bg-slate-800 text-sky-300'
-                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+                  ? 'border-amber-300/45 bg-amber-300/[0.12] text-amber-100'
+                  : 'lux-btn-ghost text-slate-300'
               }`}
             >
-              <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Nhập đường dẫn máy</span>
+              <HardDrive className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} aria-hidden="true" />
+              <span>Đường dẫn máy</span>
             </button>
 
             <button
               type="button"
               disabled={isUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors whitespace-nowrap"
+              className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-60 whitespace-nowrap"
             >
-              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isUploading ? 'Đang tải lên...' : 'Chọn tệp Video'}</span>
+              <Upload className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} aria-hidden="true" />
+              <span>{isUploading ? 'Đang tải...' : 'Chọn tệp'}</span>
             </button>
-          </div>
-        </div>
 
-        {/* Chế độ xử lý thư mục & nhập đường dẫn */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-4 text-slate-400">
-            <span className="font-medium text-slate-300">Khi chọn cả Thư mục:</span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200">
-              <input
-                type="radio"
-                name="folderMode"
-                checked={folderMode === 'link'}
-                onChange={() => setFolderMode('link')}
-                className="accent-sky-500"
-              />
-              <span>Liên kết nhanh từ máy (không upload file nặng — giữ nguyên thư mục gốc)</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-300">
-              <input
-                type="radio"
-                name="folderMode"
-                checked={folderMode === 'upload'}
-                onChange={() => setFolderMode('upload')}
-                className="accent-sky-500"
-              />
-              <span>Tải toàn bộ file lên máy chủ</span>
-            </label>
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={() => folderInputRef.current?.click()}
+              className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-60 whitespace-nowrap"
+            >
+              <FolderUp className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span>{isUploading ? 'Đang quét...' : 'Chọn cả Thư mục'}</span>
+            </button>
           </div>
         </div>
 
@@ -847,290 +692,481 @@ export function SourceLibraryView({
               if (!localPathInput.trim()) return;
               await onScanLocalDirectory(localPathInput.trim());
             }}
-            className="flex flex-wrap items-center gap-2 rounded-md border border-slate-800 bg-slate-950/70 p-2.5 text-xs"
+            className="flex flex-wrap items-center gap-2.5 border-t border-amber-200/[0.08] pt-4 text-xs"
           >
-            <FolderOpen className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+            <FolderOpen className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
             <input
               type="text"
               value={localPathInput}
               onChange={(e) => setLocalPathInput(e.target.value)}
-              placeholder="Ví dụ: D:\MediaArchive\RawSourceFootage (hoạt động trực tiếp khi chạy Windows Local Web)"
-              className="min-w-[260px] flex-1 rounded border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              placeholder="Ví dụ: D:\MediaArchive\RawSourceFootage"
+              className="lux-input min-w-[260px] flex-1 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
             />
             <button
               type="submit"
               disabled={isUploading || !localPathInput.trim()}
-              className="rounded bg-sky-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50 whitespace-nowrap"
+              className="lux-btn-gold rounded-lg px-4 py-2 text-xs disabled:opacity-50 whitespace-nowrap"
             >
               Quét đường dẫn
             </button>
           </form>
         )}
-      </div>
+
+        {/* Hàng đối chiếu Kịch bản & Chia Folder */}
+        {effectiveTargetScripts.length > 0 && scriptSummary && (
+          <div className="border-t border-amber-200/[0.08] pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <FileSpreadsheet className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                  <span className="text-sm font-medium text-amber-50">
+                    {scopeTarget === 'all' && scripts.length > 1
+                      ? `Đối chiếu ${scripts.length} Kịch bản (${scriptSummary.totalScenes} cảnh)`
+                      : `Đối chiếu: ${effectiveTargetScripts[0]?.title}`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
+                  <span>
+                    {scriptSummary.locations.length} bối cảnh · {scriptSummary.refs.length} mã Ref
+                  </span>
+                  {(scriptSummary.locations.length > 0 || scriptSummary.refs.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMetaDetails((v) => !v)}
+                      className="text-amber-200/90 hover:text-amber-100 transition-colors"
+                    >
+                      {showMetaDetails ? 'Ẩn từ khóa lọc' : 'Xem từ khóa lọc'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {scripts.length > 1 && (
+                  <div className="lux-glass-subtle inline-flex items-center rounded-lg p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScopeTarget('all');
+                        setIncludeMatchedInPlan(true);
+                        setPage(1);
+                      }}
+                      className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                        scopeTarget === 'all'
+                          ? 'lux-btn-gold'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Tất cả {scripts.length} KB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScopeTarget('single');
+                        setPage(1);
+                      }}
+                      className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                        scopeTarget === 'single'
+                          ? 'bg-amber-200/[0.14] text-amber-50 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      1 KB
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isApplyingToScript || videos.length === 0}
+                  onClick={async () => {
+                    setIsApplyingToScript(true);
+                    setStepActionNotice(null);
+                    try {
+                      if (onAutoMatchInLibrary) {
+                        await onAutoMatchInLibrary(scopeTarget, effectiveTargetScripts[0]?.id);
+                      } else if (onAutoMatchAndOpenScript && effectiveTargetScripts[0]) {
+                        await onAutoMatchAndOpenScript(effectiveTargetScripts[0].id);
+                      }
+                      if (scopeTarget === 'all' && scripts.length > 1) {
+                        setIncludeMatchedInPlan(true);
+                      }
+                      setScriptScope('unused_organize');
+                      setSearchMode('videos');
+                      setStepActionNotice(
+                        `Đã đối chiếu ${videos.length.toLocaleString('vi-VN')} video với ${effectiveTargetScripts.length} kịch bản và dựng sơ đồ chia thư mục.`,
+                      );
+                    } finally {
+                      setIsApplyingToScript(false);
+                    }
+                  }}
+                  className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
+                >
+                  {isApplyingToScript ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <FolderTree className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                  <span>
+                    {isApplyingToScript
+                      ? 'Đang xếp & chia...'
+                      : scopeTarget === 'all' && scripts.length > 1
+                        ? `Chạy Xếp Source & Chia Folder (${scripts.length} KB)`
+                        : 'Chạy Xếp Source & Chia Folder'}
+                  </span>
+                </button>
+
+                {onOpenReviewStep && (
+                  <button
+                    type="button"
+                    onClick={onOpenReviewStep}
+                    className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs font-medium text-amber-200 whitespace-nowrap"
+                  >
+                    <span>Bước 03</span>
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                )}
+
+                {onOpenScriptsStep && (
+                  <button
+                    type="button"
+                    onClick={onOpenScriptsStep}
+                    className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap"
+                  >
+                    <span>Kịch bản</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showMetaDetails && (
+              <div className="border-t border-amber-200/[0.06] pt-3 text-xs text-slate-300 space-y-1.5">
+                {scriptSummary.locations.length > 0 && (
+                  <div>
+                    <span className="text-slate-400">Bối cảnh:</span>{' '}
+                    {scriptSummary.locations.join(' · ')}
+                  </div>
+                )}
+                {scriptSummary.refs.length > 0 && (
+                  <div className="text-amber-200/90 tabular-nums">
+                    <span className="text-slate-400">Mã Ref:</span>{' '}
+                    {scriptSummary.refs.join(', ')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {stepActionNotice && (
+              <div className="flex items-center gap-2 border-t border-emerald-400/20 pt-3 text-xs text-emerald-200">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" strokeWidth={1.5} aria-hidden="true" />
+                <span>{stepActionNotice}</span>
+              </div>
+            )}
+
+            {/* 3 chế độ xem */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200/[0.07] pt-4">
+              <div className="lux-glass-subtle inline-flex flex-wrap items-center gap-1 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScriptScope('all');
+                    setPage(1);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                    scriptScope === 'all'
+                      ? 'bg-amber-200/[0.14] text-amber-50'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Kho Source gốc ({videos.length.toLocaleString('vi-VN')})
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScriptScope('matched_script');
+                    setSearchMode('videos');
+                    setPage(1);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                    scriptScope === 'matched_script'
+                      ? 'bg-indigo-400/20 text-indigo-100 border border-indigo-300/35'
+                      : 'text-indigo-300/90 hover:bg-indigo-400/10'
+                  }`}
+                >
+                  Source khớp Kịch bản ({matchedByScriptCount})
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScriptScope('unused_organize');
+                    setSearchMode('videos');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                    scriptScope === 'unused_organize'
+                      ? 'lux-btn-gold'
+                      : 'text-amber-200/90 hover:bg-amber-300/10'
+                  }`}
+                >
+                  <FolderTree className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    Sơ đồ Chia Folder ({matchedByScriptCount} khớp · {unusedByScriptCount} dư)
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Thanh tìm kiếm & bộ lọc */}
-      <div className="rounded-lg border border-slate-800/90 bg-[#111827] p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center rounded-md border border-slate-800 bg-slate-950 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setSearchMode('videos');
-                setPage(1);
-              }}
-              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                searchMode === 'videos'
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Kho Video ({filteredVideos.length.toLocaleString('vi-VN')})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchMode('segments');
-                setPage(1);
-              }}
-              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                searchMode === 'segments'
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Truy xuất Phân cảnh ({searchMode === 'segments' ? segmentResults.length.toLocaleString('vi-VN') : 'Tìm đoạn cảnh'})
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onToggleScaleArchive(!includeScaleArchive);
-                setPage(1);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                includeScaleArchive
-                  ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
-                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
-              }`}
-            >
-              <Database className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{includeScaleArchive ? 'Đang bật 1.000 mẫu' : 'Bật kho mẫu 1.000 video'}</span>
-            </button>
+      {scriptScope !== 'unused_organize' && (
+        <div className="lux-glass rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="lux-glass-subtle inline-flex items-center rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchMode('videos');
+                  setPage(1);
+                }}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                  searchMode === 'videos'
+                    ? 'bg-amber-200/[0.14] text-amber-50'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Kho Video ({filteredVideos.length.toLocaleString('vi-VN')})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchMode('segments');
+                  setPage(1);
+                }}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                  searchMode === 'segments'
+                    ? 'bg-amber-200/[0.14] text-amber-50'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Truy xuất Phân cảnh (
+                {searchMode === 'segments' ? segmentResults.length.toLocaleString('vi-VN') : 'Tìm đoạn cảnh'})
+              </button>
+            </div>
 
             {searchMode === 'videos' && (
-              <div className="inline-flex items-center rounded-md border border-slate-800 bg-slate-950 p-0.5">
+              <div className="lux-glass-subtle inline-flex items-center rounded-lg p-0.5">
                 <button
                   type="button"
                   aria-label="Hiển thị dạng lưới"
                   onClick={() => setLayout('grid')}
-                  className={`rounded p-1.5 transition-colors ${
-                    layout === 'grid' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                  className={`rounded-md p-1.5 transition-colors ${
+                    layout === 'grid' ? 'bg-amber-200/[0.14] text-amber-50' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </button>
                 <button
                   type="button"
                   aria-label="Hiển thị dạng bảng"
                   onClick={() => setLayout('table')}
-                  className={`rounded p-1.5 transition-colors ${
-                    layout === 'table' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                  className={`rounded-md p-1.5 transition-colors ${
+                    layout === 'table' ? 'bg-amber-200/[0.14] text-amber-50' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <List className="h-3.5 w-3.5" />
+                  <List className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </button>
               </div>
             )}
           </div>
-        </div>
 
-        {/* Ô tìm kiếm & Bộ lọc */}
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-          <div className="relative md:col-span-4">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={query}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+            <div className="relative md:col-span-4">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder={
+                  searchMode === 'segments'
+                    ? 'Tìm hành động, cỡ cảnh, sản phẩm, góc máy...'
+                    : 'Tìm theo tên tệp, mô tả, sản phẩm hoặc thẻ...'
+                }
+                className="lux-input w-full rounded-lg py-2 pl-9 pr-3 text-xs placeholder:text-slate-500"
+              />
+            </div>
+
+            <select
+              value={originFilter}
               onChange={(e) => {
-                setQuery(e.target.value);
+                setOriginFilter(e.target.value as 'all' | 'uploaded' | 'sample');
                 setPage(1);
               }}
-              placeholder={
-                searchMode === 'segments'
-                  ? 'Tìm hành động, cỡ cảnh, sản phẩm, góc máy hoặc mô tả cảnh...'
-                  : 'Tìm theo tên tệp, mô tả, sản phẩm hoặc thẻ (tag)...'
-              }
-              className="w-full rounded-md border border-slate-700/80 bg-slate-950 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-
-          <select
-            value={originFilter}
-            onChange={(e) => {
-              setOriginFilter(e.target.value as 'all' | 'uploaded' | 'sample');
-              setPage(1);
-            }}
-            aria-label="Lọc theo nguồn"
-            className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none md:col-span-2"
-          >
-            <option value="all">Tất cả nguồn</option>
-            <option value="uploaded">Chỉ tệp đã tải lên</option>
-            <option value="sample">Chỉ dữ liệu mẫu</option>
-          </select>
-
-          <select
-            value={categoryFilter}
-            onChange={(e) => {
-              setCategoryFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Lọc theo danh mục"
-            className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none md:col-span-2"
-          >
-            <option value="all">Tất cả danh mục</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.name}>
-                {c.parentId ? `— ${c.name}` : c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as ReviewStatus | 'all');
-              setPage(1);
-            }}
-            aria-label="Lọc theo trạng thái"
-            className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none md:col-span-2"
-          >
-            <option value="all">Tất cả trạng thái</option>
-            {(Object.keys(REVIEW_STATUS_LABELS) as ReviewStatus[]).map((st) => (
-              <option key={st} value={st}>
-                {REVIEW_STATUS_LABELS[st]}
-              </option>
-            ))}
-          </select>
-
-          {searchMode === 'videos' ? (
-            <select
-              value={`${sortBy}:${sortDir}`}
-              onChange={(e) => {
-                const [field, dir] = e.target.value.split(':');
-                setSortBy(field as SortField);
-                setSortDir(dir as 'asc' | 'desc');
-              }}
-              aria-label="Sắp xếp video"
-              className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none md:col-span-2"
+              aria-label="Lọc theo nguồn"
+              className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
             >
-              <option value="uploadedAt:desc">Mới nhất trước</option>
-              <option value="uploadedAt:asc">Cũ nhất trước</option>
-              <option value="duration:desc">Thời lượng dài nhất</option>
-              <option value="duration:asc">Thời lượng ngắn nhất</option>
-              <option value="filename:asc">Tên tệp (A–Z)</option>
-              <option value="status:asc">Trạng thái duyệt</option>
+              <option value="all">Tất cả nguồn</option>
+              <option value="uploaded">Video từ máy</option>
+              <option value="sample">Kho mẫu</option>
             </select>
-          ) : (
+
             <select
-              value={shotTypeFilter}
+              value={categoryFilter}
               onChange={(e) => {
-                setShotTypeFilter(e.target.value);
+                setCategoryFilter(e.target.value);
                 setPage(1);
               }}
-              aria-label="Lọc theo cỡ cảnh"
-              className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none md:col-span-2"
+              aria-label="Lọc theo danh mục"
+              className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
             >
-              <option value="all">Tất cả cỡ cảnh</option>
-              {availableShotTypes.map((shot) => (
-                <option key={shot} value={shot}>
-                  {shot}
+              <option value="all">Tất cả danh mục</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.parentId ? `— ${c.name}` : c.name}
                 </option>
               ))}
             </select>
-          )}
-        </div>
 
-        {/* Gợi ý tìm kiếm nhanh hoặc lọc theo Tag */}
-        {searchMode === 'segments' ? (
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-            <span className="text-slate-500">Truy vấn nhanh:</span>
-            {EXAMPLE_SEGMENT_QUERIES.map((example) => (
-              <button
-                key={example}
-                type="button"
-                onClick={() => {
-                  setQuery(example);
-                  setPage(1);
-                }}
-                className="rounded border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 hover:border-sky-500/50 hover:text-sky-300 transition-colors"
-              >
-                &quot;{example}&quot;
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-500">Lọc theo thẻ (Tag):</span>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as ReviewStatus | 'all');
+                setPage(1);
+              }}
+              aria-label="Lọc theo trạng thái"
+              className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
+            >
+              <option value="all">Tất cả trạng thái</option>
+              {(Object.keys(REVIEW_STATUS_LABELS) as ReviewStatus[]).map((st) => (
+                <option key={st} value={st}>
+                  {REVIEW_STATUS_LABELS[st]}
+                </option>
+              ))}
+            </select>
+
+            {searchMode === 'videos' ? (
               <select
-                value={tagFilter}
+                value={`${sortBy}:${sortDir}`}
                 onChange={(e) => {
-                  setTagFilter(e.target.value);
+                  const [field, dir] = e.target.value.split(':');
+                  setSortBy(field as SortField);
+                  setSortDir(dir as 'asc' | 'desc');
+                }}
+                aria-label="Sắp xếp video"
+                className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
+              >
+                <option value="uploadedAt:desc">Mới nhất trước</option>
+                <option value="uploadedAt:asc">Cũ nhất trước</option>
+                <option value="duration:desc">Dài nhất trước</option>
+                <option value="duration:asc">Ngắn nhất trước</option>
+                <option value="filename:asc">Tên tệp (A–Z)</option>
+                <option value="status:asc">Trạng thái duyệt</option>
+              </select>
+            ) : (
+              <select
+                value={shotTypeFilter}
+                onChange={(e) => {
+                  setShotTypeFilter(e.target.value);
                   setPage(1);
                 }}
-                aria-label="Lọc theo thẻ"
-                className="rounded border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-300 focus:border-sky-500 focus:outline-none"
+                aria-label="Lọc theo cỡ cảnh"
+                className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
               >
-                <option value="all">Tất cả thẻ</option>
-                {availableTags.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
+                <option value="all">Tất cả cỡ cảnh</option>
+                {availableShotTypes.map((shot) => (
+                  <option key={shot} value={shot}>
+                    {shot}
                   </option>
                 ))}
               </select>
-            </div>
-
-            {pagedVideos.length > 0 && (
-              <div className="flex items-center gap-4">
-                <button
-                  type="button"
-                  onClick={toggleSelectPage}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white"
-                >
-                  <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Chọn trang này ({pagedVideos.length})</span>
-                </button>
-                {filteredVideos.length > pagedVideos.length && (
-                  <button
-                    type="button"
-                    onClick={toggleSelectAllFiltered}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300"
-                  >
-                    <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      Chọn tất cả ({filteredVideos.length.toLocaleString('vi-VN')})
-                    </span>
-                  </button>
-                )}
-              </div>
             )}
           </div>
-        )}
-      </div>
+
+          {searchMode === 'segments' ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+              <span className="text-slate-500">Gợi ý:</span>
+              {EXAMPLE_SEGMENT_QUERIES.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  onClick={() => {
+                    setQuery(example);
+                    setPage(1);
+                  }}
+                  className="lux-btn-ghost rounded-lg px-2.5 py-1 text-xs text-slate-300"
+                >
+                  &quot;{example}&quot;
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-500">Thẻ:</span>
+                <select
+                  value={tagFilter}
+                  onChange={(e) => {
+                    setTagFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Lọc theo thẻ"
+                  className="lux-input rounded-lg px-2.5 py-1 text-xs text-slate-300"
+                >
+                  <option value="all">Tất cả thẻ</option>
+                  {availableTags.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {pagedVideos.length > 0 && (
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={toggleSelectPage}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+                  >
+                    <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    <span className="tabular-nums">Chọn trang ({pagedVideos.length})</span>
+                  </button>
+                  {filteredVideos.length > pagedVideos.length && (
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllFiltered}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-200 hover:text-amber-100 transition-colors"
+                    >
+                      <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                      <span className="tabular-nums">
+                        Chọn tất cả ({filteredVideos.length.toLocaleString('vi-VN')})
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Thanh thao tác hàng loạt */}
-      {selectedIds.length > 0 && searchMode === 'videos' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-4 py-3">
-          <div className="text-xs font-medium text-sky-200 tabular-nums">
+      {scriptScope !== 'unused_organize' && selectedIds.length > 0 && searchMode === 'videos' && (
+        <div className="lux-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border-amber-300/35 px-6 py-4">
+          <div className="text-xs font-medium text-amber-100 tabular-nums">
             Đã chọn {selectedIds.length} video
             {selectedUploadableForAnalysis.length < selectedIds.length && (
               <span className="ml-2 text-slate-400">
-                ({selectedUploadableForAnalysis.length} tệp tải lên có thể trích xuất khung hình để phân tích Gemini)
+                ({selectedUploadableForAnalysis.length} tệp từ máy có thể chạy Gemini)
               </span>
             )}
           </div>
@@ -1138,42 +1174,42 @@ export function SourceLibraryView({
             <button
               type="button"
               onClick={() => onRunVisualBatch(selectedIds)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-sky-400/50 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
+              className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-amber-200 whitespace-nowrap"
             >
-              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Chạy hiệu ứng Chia Lô ({selectedIds.length})</span>
+              <Layers className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+              <span className="tabular-nums">Chạy lô ({selectedIds.length})</span>
             </button>
             <button
               type="button"
               disabled={selectedUploadableForAnalysis.length === 0 || analyzingVideoIds.length > 0}
               onClick={() => onAnalyzeVideos(selectedUploadableForAnalysis)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors whitespace-nowrap"
+              className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-40 whitespace-nowrap"
             >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>
+              <Play className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span className="tabular-nums">
                 {analyzingVideoIds.length > 0
                   ? `Đang phân tích (${analyzingVideoIds.length})...`
-                  : `Phân tích AI đã chọn (${selectedUploadableForAnalysis.length})`}
+                  : `Phân tích AI (${selectedUploadableForAnalysis.length})`}
               </span>
             </button>
             <button
               type="button"
               onClick={() => onBatchReview(selectedIds, 'approved')}
-              className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25 transition-colors whitespace-nowrap"
+              className="rounded-lg border border-emerald-400/35 bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition-colors whitespace-nowrap"
             >
-              Duyệt hàng loạt
+              Duyệt
             </button>
             <button
               type="button"
               onClick={() => onBatchReview(selectedIds, 'needs_review')}
-              className="rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+              className="lux-btn-ghost rounded-lg px-3 py-1.5 text-xs font-medium text-amber-200 whitespace-nowrap"
             >
-              Đánh dấu Cần duyệt
+              Cần duyệt
             </button>
             <button
               type="button"
               onClick={() => setSelectedIds([])}
-              className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+              className="lux-btn-ghost rounded-lg px-3 py-1.5 text-xs font-medium text-slate-300"
             >
               Bỏ chọn
             </button>
@@ -1181,66 +1217,72 @@ export function SourceLibraryView({
         </div>
       )}
 
-      {/* Khu vực kết quả */}
+      {/* Khu vực kết quả: Sơ đồ Chia Folder / Kho Video / Phân cảnh */}
       {scriptScope === 'unused_organize' && effectiveUnusedPlan ? (
-        <section className="space-y-4">
-          {/* Thanh điều khiển kế hoạch chia thư mục Source dư */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-[#111827] p-4">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <FolderTree className="h-4 w-4 text-amber-400" aria-hidden="true" />
-                <h2 className="text-sm font-semibold text-white">
-                  Sơ đồ Gợi ý Chia Thư mục cho {effectiveUnusedPlan.totalUnusedCount} Source dư (ngoài Kịch bản)
+        <section className="space-y-6">
+          <div className="lux-glass flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 lg:p-7">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-baseline gap-3">
+                <FolderTree className="h-4 w-4 text-amber-300 self-center" strokeWidth={1.5} aria-hidden="true" />
+                <h2 className="font-display text-xl lg:text-2xl font-medium text-amber-50">
+                  {includeMatchedInPlan
+                    ? `Sơ đồ Chia Folder: ${effectiveTargetScripts.length} Kịch bản + ${effectiveUnusedPlan.totalUnusedCount} Source dư`
+                    : `Sơ đồ Chia Folder: ${effectiveUnusedPlan.totalUnusedCount} Source dư`}
                 </h2>
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-sky-400">
-                  {isOrganizingUnused ? (
-                    <>
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      <span>AI nền tảng đang phân tích &amp; tối ưu thư mục...</span>
-                    </>
-                  ) : effectiveUnusedPlan.method === 'gemini-ai' ? (
-                    'AI nền tảng tự động đề xuất'
-                  ) : (
-                    'Phân nhóm tự động'
-                  )}
+                <span className="text-xs text-slate-400 tabular-nums">
+                  {isOrganizingUnused
+                    ? 'Đang tối ưu...'
+                    : `${effectiveUnusedPlan.buckets.length} thư mục`}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-slate-400">
-                Gom khoa học thành {effectiveUnusedPlan.buckets.length} thư mục theo mục đích tái sử dụng, tình trạng AI và chất lượng kỹ thuật. Có thể chuyển đổi thư mục từng clip trước khi áp dụng.
-              </p>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={includeMatchedInPlan}
+                  onChange={(e) => setIncludeMatchedInPlan(e.target.checked)}
+                  className="accent-amber-300"
+                />
+                <span>Gồm cả thư mục riêng cho từng Kịch bản đã khớp</span>
+              </label>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {onOrganizeUnusedSources && activeScript && (
-                <button
-                  type="button"
-                  disabled={isOrganizingUnused || effectiveUnusedPlan.totalUnusedCount === 0}
-                  onClick={async () => {
-                    setIsOrganizingUnused(true);
-                    setFolderPlanNotice(null);
-                    try {
-                      const plan = await onOrganizeUnusedSources(activeScript.id);
-                      if (unusedSignature) {
-                        aiPlanCacheRef.current.set(unusedSignature, plan);
+            <div className="flex flex-wrap items-center gap-2.5">
+              {(onOrganizeBatchFolders || onOrganizeUnusedSources) &&
+                effectiveTargetScripts.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isOrganizingUnused || effectiveUnusedPlan.totalUnusedCount === 0}
+                    onClick={async () => {
+                      setIsOrganizingUnused(true);
+                      setFolderPlanNotice(null);
+                      try {
+                        const plan = onOrganizeBatchFolders
+                          ? await onOrganizeBatchFolders({
+                              scriptIds: effectiveTargetScripts.map((s) => s.id),
+                              includeMatchedScripts: includeMatchedInPlan,
+                            })
+                          : await onOrganizeUnusedSources!(effectiveTargetScripts[0].id);
+                        if (unusedSignature) {
+                          aiPlanCacheRef.current.set(unusedSignature, plan);
+                        }
+                        setAiUnusedPlan(plan);
+                        setFolderPlanNotice(
+                          `Đã cập nhật ${plan.buckets.length} thư mục (${effectiveTargetScripts.length} kịch bản · ${plan.totalUnusedCount} source dư).`,
+                        );
+                      } finally {
+                        setIsOrganizingUnused(false);
                       }
-                      setAiUnusedPlan(plan);
-                      setFolderPlanNotice(
-                        `AI nền tảng đã phân tích và cập nhật ${plan.buckets.length} thư mục gợi ý cho ${plan.totalUnusedCount} source dư.`,
-                      );
-                    } finally {
-                      setIsOrganizingUnused(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
-                >
-                  {isOrganizingUnused ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>{isOrganizingUnused ? 'AI đang gợi ý...' : 'AI Gợi ý lại'}</span>
-                </button>
-              )}
+                    }}
+                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-amber-200 disabled:opacity-50"
+                  >
+                    {isOrganizingUnused ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <span>{isOrganizingUnused ? 'Đang chia...' : 'Gợi ý lại'}</span>
+                  </button>
+                )}
 
               <button
                 type="button"
@@ -1249,10 +1291,10 @@ export function SourceLibraryView({
                   const allUnusedIds = effectiveUnusedPlan.buckets.flatMap((b) => b.videoIds);
                   onRunVisualBatch(allUnusedIds);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-white disabled:opacity-50"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               >
-                <Layers className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                <span>Xem hiệu ứng Thả vào Thư mục</span>
+                <Layers className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                <span>Xem mô phỏng</span>
               </button>
 
               {onApplyFolderPlan && (
@@ -1265,20 +1307,20 @@ export function SourceLibraryView({
                     try {
                       const updatedCount = await onApplyFolderPlan(effectiveUnusedPlan.buckets);
                       setFolderPlanNotice(
-                        `Đã tạo cây thư mục và xếp ${updatedCount} source dư vào đúng thư mục trong Kho (tệp gốc giữ nguyên).`,
+                        `Đã áp dụng cây thư mục cho ${updatedCount} source dư (tệp gốc giữ nguyên).`,
                       );
                     } finally {
                       setIsApplyingFolders(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-50"
                 >
                   {isApplyingFolders ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
                   ) : (
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   )}
-                  <span>{isApplyingFolders ? 'Đang áp dụng...' : 'Áp dụng vào Cây Thư mục'}</span>
+                  <span>{isApplyingFolders ? 'Đang áp dụng...' : 'Áp dụng Cây Thư mục'}</span>
                 </button>
               )}
 
@@ -1332,27 +1374,27 @@ export function SourceLibraryView({
                   document.body.removeChild(a);
                   URL.revokeObjectURL(url);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white disabled:opacity-50"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Xuất Sơ đồ (.CSV)</span>
+                <Download className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span>.CSV</span>
               </button>
             </div>
           </div>
 
           {folderPlanNotice && (
-            <div className="flex items-center gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+            <div className="lux-glass-subtle flex items-center gap-2 rounded-xl border-emerald-400/30 px-4 py-2.5 text-xs text-emerald-200">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" strokeWidth={1.5} aria-hidden="true" />
               <span>{folderPlanNotice}</span>
             </div>
           )}
 
           {effectiveUnusedPlan.buckets.length === 0 ? (
-            <div className="rounded-lg border border-slate-800/90 bg-[#111827] py-12 text-center text-xs text-slate-400">
-              Tuyệt vời — toàn bộ video hiện tại đều đang được sử dụng trong kịch bản này, chưa có source dư nào.
+            <div className="lux-glass rounded-2xl py-12 text-center text-xs text-slate-400">
+              Toàn bộ video hiện tại đều đang được sử dụng trong kịch bản.
             </div>
           ) : (
-            <div className="space-y-5">
+            <div className="space-y-6">
               {Array.from(
                 effectiveUnusedPlan.buckets.reduce((groups, bucket) => {
                   const arr = groups.get(bucket.parentGroup) ?? [];
@@ -1361,18 +1403,18 @@ export function SourceLibraryView({
                   return groups;
                 }, new Map<string, UnusedFolderBucket[]>()),
               ).map(([parentGroup, groupBuckets]) => (
-                <div key={parentGroup} className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                <div key={parentGroup} className="space-y-3.5">
+                  <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-2.5">
+                    <span className="text-xs font-medium text-amber-100/90">
                       {parentGroup}
                     </span>
-                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    <span className="text-xs text-slate-400 tabular-nums">
                       {groupBuckets.length} thư mục ·{' '}
                       {groupBuckets.reduce((sum, b) => sum + b.videoIds.length, 0)} clip
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                     {groupBuckets.map((bucket) => {
                       const bucketVideos = bucket.videoIds
                         .map((id) => videoMap.get(id))
@@ -1389,43 +1431,44 @@ export function SourceLibraryView({
                       return (
                         <article
                           key={bucket.id}
-                          className="rounded-lg border border-slate-800/90 bg-[#111827] p-4 space-y-3"
+                          className="lux-glass rounded-2xl p-6 space-y-4"
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-800/80 pb-2.5">
-                            <div className="min-w-0">
+                          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-200/[0.08] pb-3.5">
+                            <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
-                                <FolderOpen className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-                                <h3 className="truncate font-mono text-xs font-bold text-white">
+                                <FolderOpen className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                                <h3 className="truncate text-xs font-semibold text-amber-50">
                                   {bucket.folderName}
                                 </h3>
                               </div>
-                              <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                                {bucket.reason}
+                              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                                {bucket.reusableFor}
                               </p>
-                              <div className="mt-1 text-[11px] text-emerald-300">
-                                Tái sử dụng: {bucket.reusableFor}
-                              </div>
                             </div>
 
-                            <div className="shrink-0 text-right font-mono text-[11px] text-slate-400 tabular-nums">
-                              <div className="font-semibold text-sky-300">
+                            <div className="shrink-0 text-right text-xs text-slate-400 tabular-nums">
+                              <div className="font-semibold text-amber-200">
                                 {bucketVideos.length} clip
                               </div>
-                              <div>{formatTimecode(totalDuration)}</div>
-                              <div>{formatFileSize(totalBytes)}</div>
+                              <div className="text-[11px]">
+                                {formatTimecode(totalDuration)} · {formatFileSize(totalBytes)}
+                              </div>
                             </div>
                           </div>
 
-                          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                            {bucketVideos.map((vid) => (
+                          <div className="divide-y divide-amber-200/[0.06] max-h-72 overflow-y-auto pr-1">
+                            {(expandedBucketIds.has(bucket.id)
+                              ? bucketVideos
+                              : bucketVideos.slice(0, 10)
+                            ).map((vid) => (
                               <div
                                 key={vid.id}
-                                className="flex items-center justify-between gap-3 rounded-md border border-slate-800 bg-slate-950/75 p-2"
+                                className="flex items-center justify-between gap-3 py-2.5"
                               >
                                 <button
                                   type="button"
                                   onClick={() => onOpenVideo(vid.id)}
-                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left group"
+                                  className="flex min-w-0 flex-1 items-center gap-3 text-left group"
                                 >
                                   <div className="w-20 shrink-0">
                                     <MediaThumbnail
@@ -1435,7 +1478,7 @@ export function SourceLibraryView({
                                     />
                                   </div>
                                   <div className="min-w-0 flex-1">
-                                    <div className="truncate text-xs font-medium text-slate-100 group-hover:text-sky-300">
+                                    <div className="truncate text-xs font-medium text-slate-100 group-hover:text-amber-200 transition-colors">
                                       {vid.filename}
                                     </div>
                                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
@@ -1474,7 +1517,7 @@ export function SourceLibraryView({
                                       buckets: nextBuckets.filter((b) => b.videoIds.length > 0),
                                     });
                                   }}
-                                  className="max-w-[140px] rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 focus:border-sky-500 focus:outline-none"
+                                  className="lux-input max-w-[140px] rounded-lg px-2 py-1 text-[11px] text-slate-300"
                                 >
                                   {effectiveUnusedPlan.buckets.map((opt) => (
                                     <option key={opt.id} value={opt.id}>
@@ -1484,6 +1527,27 @@ export function SourceLibraryView({
                                 </select>
                               </div>
                             ))}
+                            {bucketVideos.length > 10 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExpandedBucketIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(bucket.id)) {
+                                      next.delete(bucket.id);
+                                    } else {
+                                      next.add(bucket.id);
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                className="w-full py-2.5 text-xs font-medium text-amber-200 hover:text-amber-100 tabular-nums"
+                              >
+                                {expandedBucketIds.has(bucket.id)
+                                  ? 'Thu gọn'
+                                  : `Xem thêm +${bucketVideos.length - 10} clip`}
+                              </button>
+                            )}
                           </div>
                         </article>
                       );
@@ -1496,25 +1560,27 @@ export function SourceLibraryView({
         </section>
       ) : searchMode === 'videos' ? (
         pagedVideos.length === 0 ? (
-          <div className="rounded-lg border border-slate-800/90 bg-[#111827] py-14 text-center">
-            <Film className="mx-auto h-8 w-8 text-slate-600" aria-hidden="true" />
+          <div className="lux-glass rounded-2xl py-14 text-center">
+            <Film className="mx-auto h-8 w-8 text-slate-500" strokeWidth={1.5} aria-hidden="true" />
             <div className="mt-3 text-sm font-medium text-slate-200">
               Không tìm thấy video phù hợp bộ lọc
             </div>
             <p className="mt-1 text-xs text-slate-400">
-              Hãy thử xóa bớt điều kiện lọc hoặc tải lên tệp MP4, MOV, WEBM mới ở trên.
+              Hãy thử xóa bớt điều kiện lọc hoặc chọn thêm video mới ở trên.
             </p>
           </div>
         ) : layout === 'grid' ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {pagedVideos.map((v) => {
               const isSelected = selectedIds.includes(v.id);
               const isAnalyzing = analyzingVideoIds.includes(v.id);
               return (
                 <article
                   key={v.id}
-                  className={`flex flex-col justify-between rounded-lg border bg-[#111827] p-3 transition-colors ${
-                    isSelected ? 'border-sky-500/70' : 'border-slate-800/90 hover:border-slate-700'
+                  className={`lux-glass group flex flex-col justify-between rounded-2xl p-3.5 transition-all ${
+                    isSelected
+                      ? 'border-amber-300/60 shadow-[0_0_24px_rgba(245,158,11,0.16)]'
+                      : 'hover:border-amber-200/25'
                   }`}
                 >
                   <div>
@@ -1535,70 +1601,56 @@ export function SourceLibraryView({
                         type="button"
                         aria-label={`Chọn ${v.filename}`}
                         onClick={() => toggleSelect(v.id)}
-                        className="absolute left-2 top-2 rounded bg-black/75 p-1 text-slate-200 hover:text-white"
+                        className="absolute left-2 top-2 rounded-md border border-amber-200/[0.14] bg-[#060813]/75 p-1 text-slate-200 backdrop-blur-md hover:text-white transition-colors"
                       >
                         {isSelected ? (
-                          <CheckSquare className="h-4 w-4 text-sky-400" />
+                          <CheckSquare className="h-4 w-4 text-amber-300" strokeWidth={1.75} />
                         ) : (
-                          <Square className="h-4 w-4" />
+                          <Square className="h-4 w-4" strokeWidth={1.5} />
                         )}
                       </button>
                     </div>
 
-                    <div className="mt-3 space-y-1">
+                    <div className="mt-3.5 space-y-1">
                       <button
                         type="button"
                         onClick={() => onOpenVideo(v.id)}
-                        className="block w-full truncate text-left text-sm font-semibold text-slate-100 hover:text-sky-300 transition-colors"
+                        className="block w-full truncate text-left text-sm font-medium text-amber-50 hover:text-amber-200 transition-colors"
                         title={v.relativePath || v.filename}
                       >
                         {v.filename}
                       </button>
 
-                      {v.relativePath && v.relativePath !== v.filename && (
-                        <div
-                          className="truncate font-mono text-[10px] text-sky-400/90"
-                          title={v.relativePath}
-                        >
-                          Thư mục: {v.relativePath}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 tabular-nums">
                         <span>
-                          {v.metadata.width > 0
-                            ? `${v.metadata.width}×${v.metadata.height}`
-                            : 'Chưa rõ độ phân giải'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {v.metadata.fps ? `${v.metadata.fps}fps` : 'Chưa rõ FPS'}
+                          {v.metadata.width > 0 ? `${v.metadata.width}×${v.metadata.height}` : 'HD'}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{formatFileSize(v.metadata.sizeBytes)}</span>
-                      </div>
-
-                      <div className="pt-1 text-xs text-slate-400 line-clamp-2">
-                        {v.videoAnalysis?.overallDescription ||
-                          (v.analysisError
-                            ? `Lỗi phân tích: ${v.analysisError}`
-                            : 'Đang chờ phân loại AI. Chọn để phân tích bằng Gemini.')}
+                        {v.videoAnalysis?.mainCategory && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate max-w-[110px] text-slate-300">
+                              {v.videoAnalysis.mainCategory}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
+                  <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-amber-200/[0.06] pt-2.5">
                     <StatusText status={v.reviewStatus} compact />
                     <div className="flex items-center gap-2.5">
                       {v.segments.length > 0 && (
                         <button
                           type="button"
-                          title="Xem hiệu ứng tách & bay vào thư mục"
+                          title="Xem mô phỏng chia thư mục"
                           onClick={() => onOpenFolderStage(v.id)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 hover:text-sky-300 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-amber-200/90 hover:text-amber-100 whitespace-nowrap"
                         >
-                          <FolderOutput className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Chia thư mục</span>
+                          <FolderOutput className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                          <span>Chia</span>
                         </button>
                       )}
                       {v.origin === 'uploaded' && v.reviewStatus === 'pending_analysis' && (
@@ -1606,7 +1658,7 @@ export function SourceLibraryView({
                           type="button"
                           disabled={isAnalyzing}
                           onClick={() => onAnalyzeVideos([v.id])}
-                          className="text-xs font-medium text-sky-400 hover:text-sky-300 disabled:opacity-50 whitespace-nowrap"
+                          className="text-xs font-medium text-amber-200 hover:text-amber-100 disabled:opacity-50 whitespace-nowrap"
                         >
                           {isAnalyzing ? 'Đang chạy...' : 'Phân tích'}
                         </button>
@@ -1614,7 +1666,7 @@ export function SourceLibraryView({
                       <button
                         type="button"
                         onClick={() => onOpenVideo(v.id)}
-                        className="text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap"
+                        className="text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap tabular-nums"
                       >
                         {v.segments.length > 0 ? `${v.segments.length} cảnh` : 'Mở'}
                       </button>
@@ -1625,70 +1677,70 @@ export function SourceLibraryView({
             })}
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-800/90 bg-[#111827]">
+          <div className="lux-glass overflow-x-auto rounded-2xl">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
+              <thead className="border-b border-amber-200/[0.08] bg-[#060813]/45 text-slate-400">
                 <tr>
-                  <th className="w-10 px-3 py-2.5">
+                  <th className="w-10 px-4 py-3">
                     <button type="button" onClick={toggleSelectPage} aria-label="Chọn trang">
-                      <CheckSquare className="h-4 w-4" />
+                      <CheckSquare className="h-4 w-4" strokeWidth={1.5} />
                     </button>
                   </th>
-                  <th className="px-3 py-2.5 font-medium">Tệp Video</th>
-                  <th className="px-3 py-2.5 font-medium">Nguồn</th>
-                  <th className="px-3 py-2.5 font-medium">Danh mục</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Thời lượng</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Phân cảnh</th>
-                  <th className="px-3 py-2.5 font-medium">Trạng thái</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Thao tác</th>
+                  <th className="px-4 py-3 font-medium">Tệp Video</th>
+                  <th className="px-4 py-3 font-medium">Nguồn</th>
+                  <th className="px-4 py-3 font-medium">Danh mục</th>
+                  <th className="px-4 py-3 font-medium text-right">Thời lượng</th>
+                  <th className="px-4 py-3 font-medium text-right">Phân cảnh</th>
+                  <th className="px-4 py-3 font-medium">Trạng thái</th>
+                  <th className="px-4 py-3 font-medium text-right">Thao tác</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-amber-200/[0.06]">
                 {pagedVideos.map((v) => {
                   const isSelected = selectedIds.includes(v.id);
                   return (
-                    <tr key={v.id} className="hover:bg-slate-900/50">
-                      <td className="px-3 py-2.5">
+                    <tr key={v.id} className="hover:bg-amber-200/[0.03] transition-colors">
+                      <td className="px-4 py-3">
                         <button type="button" onClick={() => toggleSelect(v.id)}>
                           {isSelected ? (
-                            <CheckSquare className="h-4 w-4 text-sky-400" />
+                            <CheckSquare className="h-4 w-4 text-amber-300" strokeWidth={1.75} />
                           ) : (
-                            <Square className="h-4 w-4 text-slate-500" />
+                            <Square className="h-4 w-4 text-slate-500" strokeWidth={1.5} />
                           )}
                         </button>
                       </td>
-                      <td className="max-w-xs px-3 py-2.5">
+                      <td className="max-w-xs px-4 py-3">
                         <button
                           type="button"
                           onClick={() => onOpenVideo(v.id)}
-                          className="block truncate font-medium text-slate-100 hover:text-sky-300"
+                          className="block truncate font-medium text-amber-50 hover:text-amber-200 transition-colors"
                         >
                           {v.filename}
                         </button>
-                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        <div className="text-[11px] text-slate-400 tabular-nums">
                           {v.metadata.width}×{v.metadata.height} · {formatFileSize(v.metadata.sizeBytes)}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-slate-300">
-                        {v.origin === 'uploaded' ? 'Đã tải lên' : 'Dữ liệu mẫu'}
+                      <td className="px-4 py-3 text-slate-300">
+                        {v.origin === 'uploaded' ? 'Từ máy' : 'Kho mẫu'}
                       </td>
-                      <td className="px-3 py-2.5 text-slate-300">
+                      <td className="px-4 py-3 text-slate-300">
                         {v.videoAnalysis?.mainCategory || '—'}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                      <td className="px-4 py-3 text-right text-slate-300 tabular-nums">
                         {formatTimecode(v.metadata.durationSec)}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                      <td className="px-4 py-3 text-right text-slate-300 tabular-nums">
                         {v.segments.length}
                       </td>
-                      <td className="px-3 py-2.5">
+                      <td className="px-4 py-3">
                         <StatusText status={v.reviewStatus} compact />
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-4 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => onOpenVideo(v.id)}
-                          className="font-medium text-sky-400 hover:text-sky-300"
+                          className="font-medium text-amber-200 hover:text-amber-100"
                         >
                           Chi tiết
                         </button>
@@ -1702,24 +1754,24 @@ export function SourceLibraryView({
         )
       ) : (
         /* Kết quả tìm kiếm cấp Phân cảnh */
-        <div className="space-y-3">
+        <div className="space-y-4">
           {pagedSegments.length === 0 ? (
-            <div className="rounded-lg border border-slate-800/90 bg-[#111827] py-14 text-center">
-              <Search className="mx-auto h-8 w-8 text-slate-600" aria-hidden="true" />
+            <div className="lux-glass rounded-2xl py-14 text-center">
+              <Search className="mx-auto h-8 w-8 text-slate-500" strokeWidth={1.5} aria-hidden="true" />
               <div className="mt-3 text-sm font-medium text-slate-200">
                 Không tìm thấy phân cảnh phù hợp
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Hãy thử các từ khóa như &quot;vải&quot;, &quot;người mẫu xoay người&quot;, &quot;người dẫn&quot; hoặc nhấn các nút truy vấn nhanh bên trên.
+                Hãy thử các từ khóa như &quot;vải&quot;, &quot;người mẫu xoay người&quot;, &quot;người dẫn&quot;.
               </p>
             </div>
           ) : (
             pagedSegments.map((item) => (
               <div
                 key={item.segment.id}
-                className="flex flex-col gap-4 rounded-lg border border-slate-800/90 bg-[#111827] p-4 sm:flex-row sm:items-center"
+                className="lux-glass group flex flex-col gap-5 rounded-2xl p-5 sm:flex-row sm:items-center"
               >
-                <div className="w-full shrink-0 sm:w-48">
+                <div className="w-full shrink-0 sm:w-52">
                   <MediaThumbnail
                     src={item.videoThumbnailUrl}
                     alt={item.segment.title}
@@ -1728,14 +1780,14 @@ export function SourceLibraryView({
                   />
                 </div>
 
-                <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="min-w-0 flex-1 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-sky-400 tabular-nums">
+                      <span className="text-xs font-semibold text-amber-200 tabular-nums">
                         {item.segment.startTimecode} – {item.segment.endTimecode}
                       </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
-                      <span className="text-sm font-semibold text-white">
+                      <span className="text-sm font-medium text-amber-50">
                         {item.segment.title}
                       </span>
                     </div>
@@ -1743,11 +1795,10 @@ export function SourceLibraryView({
                   </div>
 
                   <div className="text-xs text-slate-400">
-                    Video gốc:{' '}
                     <button
                       type="button"
                       onClick={() => onOpenVideo(item.videoId, item.segment.id)}
-                      className="font-medium text-slate-200 hover:text-sky-300"
+                      className="font-medium text-slate-200 hover:text-amber-200 transition-colors"
                     >
                       {item.videoFilename}
                     </button>
@@ -1763,14 +1814,6 @@ export function SourceLibraryView({
                     <span>{item.segment.shotType}</span>
                     <span aria-hidden="true">·</span>
                     <span>{item.segment.cameraAngle}</span>
-                    {item.segment.tags.length > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-slate-500">
-                          Thẻ: {item.segment.tags.slice(0, 5).join(', ')}
-                        </span>
-                      </>
-                    )}
                   </div>
                 </div>
 
@@ -1778,9 +1821,9 @@ export function SourceLibraryView({
                   <button
                     type="button"
                     onClick={() => onOpenVideo(item.videoId, item.segment.id)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium text-amber-200 whitespace-nowrap"
                   >
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Play className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                     <span>Xem Phân cảnh</span>
                   </button>
                 </div>
@@ -1791,11 +1834,11 @@ export function SourceLibraryView({
       )}
 
       {/* Phân trang */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between rounded-lg border border-slate-800/90 bg-[#111827] px-4 py-2.5 text-xs text-slate-400">
+      {scriptScope !== 'unused_organize' && totalPages > 1 && (
+        <div className="lux-glass flex items-center justify-between rounded-2xl px-6 py-3.5 text-xs text-slate-400">
           <span className="tabular-nums">
-            Hiển thị {((safePage - 1) * PAGE_SIZE + 1).toLocaleString('vi-VN')}–
-            {Math.min(safePage * PAGE_SIZE, totalItems).toLocaleString('vi-VN')} trên tổng{' '}
+            {((safePage - 1) * PAGE_SIZE + 1).toLocaleString('vi-VN')}–
+            {Math.min(safePage * PAGE_SIZE, totalItems).toLocaleString('vi-VN')} /{' '}
             {totalItems.toLocaleString('vi-VN')}
           </span>
           <div className="flex items-center gap-2">
@@ -1803,22 +1846,22 @@ export function SourceLibraryView({
               type="button"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:text-white disabled:opacity-40"
+              className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-slate-200 disabled:opacity-40"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>Trước</span>
             </button>
-            <span className="font-mono tabular-nums">
+            <span className="px-2 text-slate-200 tabular-nums">
               {safePage} / {totalPages}
             </span>
             <button
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:text-white disabled:opacity-40"
+              className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-slate-200 disabled:opacity-40"
             >
               <span>Sau</span>
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
             </button>
           </div>
         </div>

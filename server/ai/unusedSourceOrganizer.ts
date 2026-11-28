@@ -34,39 +34,24 @@ function classifyUnusedVideoRule(video: VideoAsset): {
   }
 
   const va = video.videoAnalysis;
-  const textBlob = [
+  const mainCatLower = va.mainCategory.toLowerCase();
+  const primaryBlob = [
     video.filename,
     va.mainCategory,
     va.overallDescription,
     ...va.subcategories,
     ...va.tags,
-    ...video.segments.map((s) => `${s.subcategory} ${s.shotType} ${s.tags.join(' ')}`),
   ]
     .join(' ')
     .toLowerCase();
 
   if (
-    textBlob.includes('fabric') ||
-    textBlob.includes('macro') ||
-    textBlob.includes('texture') ||
-    textBlob.includes('close-up') ||
-    textBlob.includes('stitching')
-  ) {
-    return {
-      folderName: 'BRoll_Can_Chat_Lieu',
-      parentGroup: '01 · Kho Dự phòng Tái sử dụng',
-      reason: 'Các shot cận chất liệu, đường may & chi tiết bề mặt — rất dễ chèn phủ giọng hoặc làm nhịp chuyển cho các clip bán hàng sau.',
-      reusableFor: 'Chèn B-Roll nhấn chất lượng sản phẩm',
-    };
-  }
-
-  if (
-    va.mainCategory.toLowerCase().includes('footwear') ||
-    va.mainCategory.toLowerCase().includes('accessories') ||
-    textBlob.includes('turntable') ||
-    textBlob.includes('sneaker') ||
-    textBlob.includes('footwear') ||
-    textBlob.includes('handbag')
+    mainCatLower.includes('footwear') ||
+    mainCatLower.includes('accessories') ||
+    primaryBlob.includes('turntable') ||
+    primaryBlob.includes('sneaker') ||
+    primaryBlob.includes('footwear') ||
+    primaryBlob.includes('handbag')
   ) {
     return {
       folderName: 'Phu_Kien_San_Pham_360',
@@ -77,11 +62,11 @@ function classifyUnusedVideoRule(video: VideoAsset): {
   }
 
   if (
-    va.mainCategory.toLowerCase().includes('livestream') ||
-    textBlob.includes('livestream') ||
-    textBlob.includes('comment') ||
-    textBlob.includes('sizing') ||
-    textBlob.includes('presenter')
+    mainCatLower.includes('livestream') ||
+    primaryBlob.includes('livestream') ||
+    primaryBlob.includes('comment') ||
+    primaryBlob.includes('sizing') ||
+    primaryBlob.includes('presenter')
   ) {
     return {
       folderName: 'Livestream_Tu_Van_FAQ',
@@ -92,16 +77,30 @@ function classifyUnusedVideoRule(video: VideoAsset): {
   }
 
   if (
-    va.mainCategory.toLowerCase().includes('editorial') ||
-    textBlob.includes('outdoor') ||
-    textBlob.includes('lookbook') ||
-    textBlob.includes('campaign')
+    mainCatLower.includes('editorial') ||
+    primaryBlob.includes('outdoor') ||
+    primaryBlob.includes('lookbook') ||
+    primaryBlob.includes('campaign')
   ) {
     return {
       folderName: 'Lookbook_Ngoai_Troi_Campaign',
       parentGroup: '02 · Kho Thương hiệu & Lookbook',
       reason: 'Cảnh quay ngoại cảnh/campaign góc rộng không nằm trong kịch bản hiện tại, phù hợp ghép intro hoặc video thương hiệu.',
       reusableFor: 'Intro mở đầu, recap bộ sưu tập & banner web',
+    };
+  }
+
+  if (
+    primaryBlob.includes('fabric') ||
+    primaryBlob.includes('macro') ||
+    primaryBlob.includes('texture') ||
+    primaryBlob.includes('stitching')
+  ) {
+    return {
+      folderName: 'BRoll_Can_Chat_Lieu',
+      parentGroup: '01 · Kho Dự phòng Tái sử dụng',
+      reason: 'Các shot cận chất liệu, đường may & chi tiết bề mặt — rất dễ chèn phủ giọng hoặc làm nhịp chuyển cho các clip bán hàng sau.',
+      reusableFor: 'Chèn B-Roll nhấn chất lượng sản phẩm',
     };
   }
 
@@ -113,14 +112,66 @@ function classifyUnusedVideoRule(video: VideoAsset): {
   };
 }
 
-export function buildSmartRuleUnusedPlan(
-  script: VideoScriptProject,
+function sanitizeFolderShortName(title: string, idx: number): string {
+  const compact = title
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 46);
+  const prefix = String(idx + 1).padStart(2, '0');
+  return compact ? `KB${prefix}_${compact}` : `KB${prefix}_Kich_Ban`;
+}
+
+function buildMatchedScriptBuckets(
+  scripts: VideoScriptProject[],
   videos: VideoAsset[],
-): UnusedOrganizationPlan {
-  const usedIds = new Set(
-    script.scenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
+  includeScaleArchive = false,
+): UnusedFolderBucket[] {
+  const validIds = new Set(
+    videos.filter((v) => includeScaleArchive || !v.isScaleArchive).map((v) => v.id),
   );
-  const unused = videos.filter((v) => !v.isScaleArchive && !usedIds.has(v.id));
+  const buckets: UnusedFolderBucket[] = [];
+
+  scripts.forEach((sc, idx) => {
+    const matchedIds = Array.from(
+      new Set(
+        sc.scenes
+          .map((row) => row.matchedVideoId)
+          .filter((id): id is string => Boolean(id && validIds.has(id))),
+      ),
+    );
+    if (matchedIds.length === 0) return;
+
+    buckets.push({
+      id: `ufb_script_${sc.id}`,
+      folderName: sanitizeFolderShortName(sc.title, idx),
+      parentGroup: '00 · Source theo Kịch bản đã khớp',
+      reason: `Các clip đã được ghép cho kịch bản "${sc.title}" (${sc.scenes.length} cảnh).`,
+      reusableFor: `Dựng video cho ${sc.title}`,
+      videoIds: matchedIds,
+    });
+  });
+
+  return buckets;
+}
+
+export function buildSmartRuleUnusedPlan(
+  scriptOrScripts: VideoScriptProject | VideoScriptProject[],
+  videos: VideoAsset[],
+  options?: { includeMatchedScripts?: boolean; includeScaleArchive?: boolean },
+): UnusedOrganizationPlan {
+  const scripts = Array.isArray(scriptOrScripts) ? scriptOrScripts : [scriptOrScripts];
+  const includeMatchedScripts = Boolean(options?.includeMatchedScripts);
+  const includeScaleArchive = Boolean(options?.includeScaleArchive);
+
+  const usedIds = new Set<string>();
+  for (const sc of scripts) {
+    for (const row of sc.scenes) {
+      if (row.matchedVideoId) usedIds.add(row.matchedVideoId);
+    }
+  }
+  const unused = videos.filter(
+    (v) => (includeScaleArchive || !v.isScaleArchive) && !usedIds.has(v.id),
+  );
 
   const bucketMap = new Map<string, UnusedFolderBucket>();
 
@@ -142,33 +193,64 @@ export function buildSmartRuleUnusedPlan(
     }
   }
 
-  const buckets = Array.from(bucketMap.values()).sort((a, b) =>
-    a.parentGroup.localeCompare(b.parentGroup) || b.videoIds.length - a.videoIds.length,
+  const unusedBuckets = Array.from(bucketMap.values()).sort(
+    (a, b) => a.parentGroup.localeCompare(b.parentGroup) || b.videoIds.length - a.videoIds.length,
   );
+  const matchedBuckets = includeMatchedScripts
+    ? buildMatchedScriptBuckets(scripts, videos, includeScaleArchive)
+    : [];
 
   return {
-    scriptId: script.id,
+    scriptId: scripts[0]?.id ?? 'all',
+    scriptIds: scripts.map((s) => s.id),
+    includeMatchedScripts,
     generatedAt: new Date().toISOString(),
     method: 'smart-rules',
     totalUnusedCount: unused.length,
-    buckets,
+    buckets: [...matchedBuckets, ...unusedBuckets],
   };
 }
 
 export async function organizeUnusedSourcesWithAI(params: {
-  script: VideoScriptProject;
+  script?: VideoScriptProject;
+  scripts?: VideoScriptProject[];
   videos: VideoAsset[];
   categories: CategoryNode[];
+  includeMatchedScripts?: boolean;
+  includeScaleArchive?: boolean;
 }): Promise<UnusedOrganizationPlan> {
-  const { script, videos, categories } = params;
-  const usedIds = new Set(
-    script.scenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
-  );
-  const unused = videos.filter((v) => !v.isScaleArchive && !usedIds.has(v.id));
+  const {
+    videos,
+    categories,
+    includeMatchedScripts = false,
+    includeScaleArchive = false,
+  } = params;
+  const scripts = params.scripts?.length
+    ? params.scripts
+    : params.script
+      ? [params.script]
+      : [];
 
-  const fallbackPlan = buildSmartRuleUnusedPlan(script, videos);
+  const usedIds = new Set<string>();
+  for (const sc of scripts) {
+    for (const row of sc.scenes) {
+      if (row.matchedVideoId) usedIds.add(row.matchedVideoId);
+    }
+  }
+
+  const unused = videos.filter(
+    (v) => (includeScaleArchive || !v.isScaleArchive) && !usedIds.has(v.id),
+  );
+  const fallbackPlan = buildSmartRuleUnusedPlan(scripts, videos, {
+    includeMatchedScripts,
+    includeScaleArchive,
+  });
+  const matchedBuckets = includeMatchedScripts
+    ? buildMatchedScriptBuckets(scripts, videos, includeScaleArchive)
+    : [];
+
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || unused.length === 0) {
+  if (!apiKey || apiKey.trim() === '' || apiKey === 'MY_GEMINI_API_KEY' || unused.length === 0) {
     return fallbackPlan;
   }
 
@@ -179,7 +261,15 @@ export async function organizeUnusedSourcesWithAI(params: {
         headers: { 'User-Agent': 'aistudio-build' },
       },
     });
-    const unusedPayload = unused.slice(0, 80).map((v) => ({
+
+    // Sample evenly across large unused pools (e.g. ~970 videos) so Gemini sees all categories
+    const sampleStep = Math.max(1, Math.floor(unused.length / 60));
+    const sampledUnused: VideoAsset[] = [];
+    for (let i = 0; i < unused.length && sampledUnused.length < 60; i += sampleStep) {
+      sampledUnused.push(unused[i]);
+    }
+
+    const unusedPayload = sampledUnused.map((v) => ({
       videoId: v.id,
       filename: v.filename,
       status: v.reviewStatus,
@@ -192,11 +282,19 @@ export async function organizeUnusedSourcesWithAI(params: {
     }));
 
     const existingCats = categories.map((c) => c.name).join(', ');
+    const scriptTitleSummary =
+      scripts.length <= 1
+        ? `"${scripts[0]?.title ?? 'Kịch bản'}"`
+        : `${scripts.length} kịch bản trong buổi quay (${scripts
+            .slice(0, 5)
+            .map((s) => s.title)
+            .join(', ')}${scripts.length > 5 ? ', ...' : ''})`;
+
     const prompt = [
       'Bạn là chuyên gia tổ chức kho Media (DAM) cho đội sản xuất video thời trang.',
-      `Kịch bản hiện tại: "${script.title}" (đã dùng ${usedIds.size} video trong kho).`,
+      `Phạm vi kịch bản đang xử lý: ${scriptTitleSummary} (đã dùng ${usedIds.size} video, còn ${unused.length} source dư).`,
       `Danh mục đang có trong hệ thống: ${existingCats}.`,
-      'Dưới đây là danh sách các SOURCE VIDEO DƯ (chưa dùng trong kịch bản trên). Hãy đề xuất cấu trúc thư mục chia nhóm thật KHOA HỌC, DỄ HIỂU bằng tiếng Việt để đội dựng cất gọn và tái sử dụng cho các chiến dịch sau:',
+      `Dưới đây là mẫu đại diện (${unusedPayload.length}/${unused.length} clip) các SOURCE VIDEO DƯ (chưa dùng trong các kịch bản trên). Hãy đề xuất cấu trúc thư mục chia nhóm thật KHOA HỌC, DỄ HIỂU bằng tiếng Việt để đội dựng cất gọn và tái sử dụng cho các chiến dịch sau:`,
       JSON.stringify(unusedPayload),
       '',
       'Yêu cầu bắt buộc:',
@@ -271,17 +369,30 @@ export async function organizeUnusedSourcesWithAI(params: {
       });
     }
 
-    // Đảm bảo không bỏ sót video dư nào chưa được AI xếp
-    const remainingIds = unused.filter((v) => !assigned.has(v.id)).map((v) => v.id);
-    if (remainingIds.length > 0) {
-      cleanBuckets.push({
-        id: `ufb_ai_rest`,
-        folderName: 'Source_Du_Bo_Sung',
-        parentGroup: '03 · Hàng chờ xử lý',
-        reason: 'Các video dư chưa phân tích hoặc chưa được xếp vào nhóm trên.',
-        reusableFor: 'Kiểm tra & phân loại bổ sung',
-        videoIds: remainingIds,
-      });
+    // Phân loại toàn bộ các video dư còn lại (ngoài 60 mẫu gửi Gemini) bằng bộ quy tắc ngữ nghĩa thay vì dồn hết vào 1 thư mục
+    const remainingVideos = unused.filter((v) => !assigned.has(v.id));
+    if (remainingVideos.length > 0) {
+      const overflowMap = new Map<string, UnusedFolderBucket>();
+      for (const vid of remainingVideos) {
+        const rule = classifyUnusedVideoRule(vid);
+        const key = `${rule.parentGroup}::${rule.folderName}`;
+        const existingBucket = overflowMap.get(key);
+        if (existingBucket) {
+          existingBucket.videoIds.push(vid.id);
+        } else {
+          overflowMap.set(key, {
+            id: `ufb_rule_${overflowMap.size + 1}_${rule.folderName.toLowerCase().slice(0, 14)}`,
+            folderName: rule.folderName,
+            parentGroup: rule.parentGroup,
+            reason: rule.reason,
+            reusableFor: rule.reusableFor,
+            videoIds: [vid.id],
+          });
+        }
+      }
+      for (const b of overflowMap.values()) {
+        cleanBuckets.push(b);
+      }
     }
 
     if (cleanBuckets.length === 0) {
@@ -289,11 +400,13 @@ export async function organizeUnusedSourcesWithAI(params: {
     }
 
     return {
-      scriptId: script.id,
+      scriptId: scripts[0]?.id ?? 'all',
+      scriptIds: scripts.map((s) => s.id),
+      includeMatchedScripts,
       generatedAt: new Date().toISOString(),
       method: 'gemini-ai',
       totalUnusedCount: unused.length,
-      buckets: cleanBuckets,
+      buckets: [...matchedBuckets, ...cleanBuckets],
     };
   } catch (err) {
     console.warn('Gemini organizeUnusedSources fallback to smart rules:', err);

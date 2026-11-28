@@ -221,10 +221,20 @@ export interface UnusedFolderBucket {
 
 export interface UnusedOrganizationPlan {
   scriptId: string;
+  scriptIds?: string[];
+  includeMatchedScripts?: boolean;
   generatedAt: string;
   method: 'gemini-ai' | 'smart-rules';
   totalUnusedCount: number;
   buckets: UnusedFolderBucket[];
+}
+
+export interface BatchLinkImportItemResult {
+  url: string;
+  ok: boolean;
+  importedCount: number;
+  titles: string[];
+  error?: string;
 }
 
 export interface LibrarySummaryStats {

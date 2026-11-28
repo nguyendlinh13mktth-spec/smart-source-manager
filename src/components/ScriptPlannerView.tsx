@@ -1,66 +1,71 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Archive,
   ArrowRight,
   Check,
   CheckCircle2,
   ClipboardPaste,
-  Download,
   ExternalLink,
-  FileCode2,
   FileSpreadsheet,
   Film,
   FolderOpen,
-  FolderPlus,
-  HardDrive,
   Link2,
   Loader2,
   Play,
-  RefreshCw,
+  Plus,
   Search,
-  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type {
+  BatchLinkImportItemResult,
   SceneSegment,
   ScriptSceneRow,
   VideoAsset,
   VideoScriptProject,
 } from '../types/media';
-import { formatFileSize, formatTimecode } from '../types/media';
-import {
-  buildEditPackageSummary,
-  createStoreZipBlob,
-  generateCutListCsv,
-  generateFcp7Xml,
-  generateReadmeTxt,
-  generateWindowsFolderBat,
-  sanitizeAsciiSlug,
-  triggerTextOrBlobDownload,
-  type FolderLinkMode,
-} from '../utils/editPackageExporter';
+import { formatTimecode } from '../types/media';
+import { formatScriptGroupSheetName } from '../utils/scriptSourceLabel';
 import { MediaThumbnail } from './MediaThumbnail';
 
 interface ScriptPlannerViewProps {
   scripts: VideoScriptProject[];
   selectedScriptId: string | null;
   videos: VideoAsset[];
+  includeScaleArchive?: boolean;
+  onToggleScaleArchive?: (next: boolean) => void;
   onSelectScript: (id: string) => void;
-  onImportScriptLink: (url: string) => Promise<void>;
+  onImportScriptLinks: (
+    urls: string[],
+    overrideIncludeScale?: boolean,
+  ) => Promise<{
+    importedCount: number;
+    results: BatchLinkImportItemResult[];
+  }>;
   onImportScriptText: (params: {
     rawText: string;
     title?: string;
     sourceType?: 'pasted-table' | 'csv-upload';
   }) => Promise<void>;
-  onAutoMatchScript: (scriptId: string) => Promise<void>;
   onUpdateScript: (scriptId: string, patch: Partial<VideoScriptProject>) => Promise<void>;
   onDeleteScript: (scriptId: string) => Promise<void>;
+  onClearAllScripts?: () => Promise<void>;
   onOpenVideo: (videoId: string, segmentId?: string) => void;
   onNavigateToLibrary?: () => void;
+  onOpenBatchFolderOrganizer?: () => void;
 }
+
+const SIMULATED_SINGLE_LINK_FIVE_SCRIPTS =
+  'https://docs.google.com/spreadsheets/d/demo-1-link-5-kich-ban-gop/edit?gid=0';
+
+const SIMULATED_DEMO_SHEET_LINKS = [
+  'https://docs.google.com/spreadsheets/d/demo-buoi-quay-01-lookbook-thu-dong/edit?gid=0',
+  'https://docs.google.com/spreadsheets/d/demo-buoi-quay-02-livestream-blazer/edit?gid=0',
+  'https://docs.google.com/spreadsheets/d/demo-buoi-quay-03-review-chat-lieu/edit?gid=0',
+  'https://docs.google.com/spreadsheets/d/demo-buoi-quay-04-sneaker-phu-kien/edit?gid=0',
+  'https://docs.google.com/spreadsheets/d/demo-buoi-quay-05-phoi-do-5-cong-thuc/edit?gid=0',
+];
 
 const SOURCE_TYPE_LABELS: Record<VideoScriptProject['sourceType'], string> = {
   'google-sheet-link': 'Link Sheets / Drive',
@@ -69,76 +74,102 @@ const SOURCE_TYPE_LABELS: Record<VideoScriptProject['sourceType'], string> = {
   'sample-template': 'Kịch bản mẫu',
 };
 
-const WINDOWS_ROOT_STORAGE_KEY = 'ssm_windows_root_dir';
-
 export function ScriptPlannerView({
   scripts,
   selectedScriptId,
   videos,
+  includeScaleArchive = false,
+  onToggleScaleArchive,
   onSelectScript,
-  onImportScriptLink,
+  onImportScriptLinks,
   onImportScriptText,
-  onAutoMatchScript,
   onUpdateScript,
   onDeleteScript,
+  onClearAllScripts,
   onOpenVideo,
   onNavigateToLibrary,
+  onOpenBatchFolderOrganizer,
 }: ScriptPlannerViewProps) {
   const csvFileInputRef = useRef<HTMLInputElement>(null);
 
   const [importMode, setImportMode] = useState<'link' | 'paste'>('link');
-  const [sheetUrl, setSheetUrl] = useState('');
+  const [showDemoMenu, setShowDemoMenu] = useState(false);
+  const [linkInputs, setLinkInputs] = useState<string[]>(['']);
+  const [batchImportResults, setBatchImportResults] = useState<BatchLinkImportItemResult[] | null>(
+    null,
+  );
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [isImporting, setIsImporting] = useState(false);
-  const [isMatching, setIsMatching] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  const [viewScope, setViewScope] = useState<'single' | 'all'>('single');
 
   // Bộ chọn Source thủ công cho từng cảnh
-  const [pickerSceneId, setPickerSceneId] = useState<string | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<{ scriptId: string; sceneId: string } | null>(
+    null,
+  );
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerCategory, setPickerCategory] = useState<string>('all');
 
   // Bản nháp ghi chú theo sceneId
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
-  // Modal Xuất gói Dựng (0 Token · 0 MB Hardlink)
-  const [showExportModal, setShowExportModal] = useState(false);
-  const [folderLinkMode, setFolderLinkMode] = useState<FolderLinkMode>('hardlink_0mb');
-  const [windowsRootDir, setWindowsRootDir] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem(WINDOWS_ROOT_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
-
   const activeScript = useMemo(() => {
     if (scripts.length === 0) return null;
     return scripts.find((s) => s.id === selectedScriptId) ?? scripts[0];
   }, [scripts, selectedScriptId]);
 
+  const scriptsByLinkGroup = useMemo(() => {
+    const groups: Array<{
+      key: string;
+      sheetName: string;
+      label: string;
+      sourceUrl?: string;
+      items: Array<{ script: VideoScriptProject; globalIndex: number }>;
+    }> = [];
+    const map = new Map<string, number>();
+
+    scripts.forEach((sc, idx) => {
+      const key = sc.sourceUrl ? `url::${sc.sourceUrl}` : `origin::${sc.sourceType}`;
+      const existingIdx = map.get(key);
+      if (existingIdx !== undefined) {
+        groups[existingIdx].items.push({ script: sc, globalIndex: idx });
+      } else {
+        map.set(key, groups.length);
+        groups.push({
+          key,
+          sheetName: formatScriptGroupSheetName(sc.sourceUrl, sc.sourceType),
+          label: sc.sourceUrl || SOURCE_TYPE_LABELS[sc.sourceType],
+          sourceUrl: sc.sourceUrl,
+          items: [{ script: sc, globalIndex: idx }],
+        });
+      }
+    });
+    return groups;
+  }, [scripts]);
+
   useEffect(() => {
-    if (!activeScript) {
-      setNoteDrafts({});
-      return;
-    }
     const nextDrafts: Record<string, string> = {};
-    for (const scene of activeScript.scenes) {
-      nextDrafts[scene.id] = scene.editorNote ?? '';
+    for (const sc of scripts) {
+      for (const scene of sc.scenes) {
+        nextDrafts[scene.id] = scene.editorNote ?? '';
+      }
     }
     setNoteDrafts(nextDrafts);
     setConfirmDeleteId(null);
-  }, [activeScript]);
+  }, [scripts]);
 
   const videoMap = useMemo(() => new Map(videos.map((v) => [v.id, v])), [videos]);
 
-  const pickerScene = useMemo(
-    () => activeScript?.scenes.find((s) => s.id === pickerSceneId) ?? null,
-    [activeScript, pickerSceneId],
-  );
+  const pickerScene = useMemo(() => {
+    if (!pickerTarget) return null;
+    const sc = scripts.find((s) => s.id === pickerTarget.scriptId);
+    return sc?.scenes.find((s) => s.id === pickerTarget.sceneId) ?? null;
+  }, [scripts, pickerTarget]);
 
   const pickerCategories = useMemo(() => {
     const set = new Set<string>();
@@ -175,32 +206,100 @@ export function ScriptPlannerView({
       .slice(0, 40);
   }, [videos, pickerQuery, pickerCategory]);
 
-  const matchedCount = useMemo(() => {
-    if (!activeScript) return 0;
-    return activeScript.scenes.filter((s) => s.matchedVideoId && videoMap.has(s.matchedVideoId)).length;
-  }, [activeScript, videoMap]);
+  const validLinkUrls = useMemo(
+    () =>
+      Array.from(
+        new Set(linkInputs.map((u) => u.trim()).filter(Boolean)),
+      ),
+    [linkInputs],
+  );
 
-  const confirmedCount = useMemo(() => {
-    if (!activeScript) return 0;
-    return activeScript.scenes.filter((s) => s.confirmedForEdit).length;
-  }, [activeScript]);
+  const handleAddLinkRow = () => {
+    setLinkInputs((prev) => [...prev, '']);
+  };
+
+  const handleUpdateLinkRow = (idx: number, value: string) => {
+    setLinkInputs((prev) => prev.map((item, i) => (i === idx ? value : item)));
+  };
+
+  const handleRemoveLinkRow = (idx: number) => {
+    setLinkInputs((prev) => {
+      if (prev.length <= 1) return [''];
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
+  const handleLinkRowPaste = (idx: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData('text');
+    const lines = text
+      .split(/[\r\n]+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length <= 1) return;
+
+    e.preventDefault();
+    setLinkInputs((prev) => {
+      const before = prev.slice(0, idx);
+      const after = prev.slice(idx + 1).filter((u) => u.trim() !== '');
+      return [...before, ...lines, ...after];
+    });
+  };
 
   const handleLinkSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sheetUrl.trim()) {
-      setLocalError('Vui lòng dán đường link Google Sheets hoặc Google Drive trước.');
+    if (validLinkUrls.length === 0) {
+      setLocalError('Vui lòng dán ít nhất 1 đường link Google Sheets hoặc Google Drive trước.');
       return;
     }
     setLocalError(null);
     setLocalNotice(null);
+    setBatchImportResults(null);
     setIsImporting(true);
     try {
-      await onImportScriptLink(sheetUrl.trim());
-      setSheetUrl('');
-      setLocalNotice('Đã nhập kịch bản từ link và tự động gợi ý source khớp từng phân cảnh.');
+      const res = await onImportScriptLinks(validLinkUrls);
+      setBatchImportResults(res.results);
+      const okLinks = res.results.filter((r) => r.ok).length;
+      const failedResults = res.results.filter((r) => !r.ok);
+      if (failedResults.length > 0) {
+        // Giữ lại các link bị lỗi để người dùng dễ sửa/bật quyền chia sẻ
+        setLinkInputs(failedResults.map((r) => r.url));
+        setLocalNotice(
+          `Đã nhập ${res.importedCount} kịch bản từ ${okLinks}/${res.results.length} link. Còn ${failedResults.length} link bị lỗi được giữ lại bên trên để bạn kiểm tra.`,
+        );
+      } else {
+        setLinkInputs(['']);
+        setLocalNotice(
+          `Đã nhận ${res.importedCount} kịch bản từ ${okLinks} link! Chuyển sang Bước 02 để chọn Thư mục Nguồn và bấm Chia Folder.`,
+        );
+      }
     } catch (err) {
+      const maybeResults = (err as Error & { results?: BatchLinkImportItemResult[] }).results;
+      if (maybeResults) setBatchImportResults(maybeResults);
       setLocalError(
         err instanceof Error ? err.message : 'Không thể đọc kịch bản từ link đã nhập.',
+      );
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const handleRunSimulatedFiveWithScale = async () => {
+    setLocalError(null);
+    setLocalNotice(null);
+    setBatchImportResults(null);
+    setShowDemoMenu(false);
+    setLinkInputs(SIMULATED_DEMO_SHEET_LINKS);
+    onToggleScaleArchive?.(true);
+    setIsImporting(true);
+    try {
+      const res = await onImportScriptLinks(SIMULATED_DEMO_SHEET_LINKS, true);
+      setBatchImportResults(res.results);
+      setLocalNotice(
+        `Đã nạp ${res.importedCount} kịch bản mẫu cùng kho 1.000 source. Sang Bước 02 để xem sơ đồ chia thư mục.`,
+      );
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Không thể chạy thử 5 link giả định.',
       );
     } finally {
       setIsImporting(false);
@@ -256,32 +355,22 @@ export function ScriptPlannerView({
     }
   };
 
-  const handleRunAutoMatch = async () => {
-    if (!activeScript) return;
-    setLocalError(null);
-    setLocalNotice(null);
-    setIsMatching(true);
-    try {
-      await onAutoMatchScript(activeScript.id);
-      setLocalNotice('AI đã quét lại toàn bộ Kho Video Nguồn và cập nhật gợi ý source cho kịch bản.');
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Không thể tự động xếp source.');
-    } finally {
-      setIsMatching(false);
-    }
-  };
-
-  const patchScene = async (sceneId: string, patch: Partial<ScriptSceneRow>) => {
-    if (!activeScript) return;
-    const nextScenes = activeScript.scenes.map((s) =>
+  const patchScene = async (
+    scriptId: string,
+    sceneId: string,
+    patch: Partial<ScriptSceneRow>,
+  ) => {
+    const targetScript = scripts.find((s) => s.id === scriptId);
+    if (!targetScript) return;
+    const nextScenes = targetScript.scenes.map((s) =>
       s.id === sceneId ? { ...s, ...patch } : s,
     );
-    await onUpdateScript(activeScript.id, { scenes: nextScenes });
+    await onUpdateScript(targetScript.id, { scenes: nextScenes });
   };
 
   const handleSelectPickerAsset = async (video: VideoAsset, segment?: SceneSegment) => {
-    if (!pickerScene) return;
-    await patchScene(pickerScene.id, {
+    if (!pickerTarget || !pickerScene) return;
+    await patchScene(pickerTarget.scriptId, pickerTarget.sceneId, {
       matchedVideoId: video.id,
       matchedSegmentId: segment?.id,
       matchConfidence: 1,
@@ -289,180 +378,193 @@ export function ScriptPlannerView({
         ? `Biên tập viên chọn phân cảnh ${segment.startTimecode}–${segment.endTimecode} (${segment.title})`
         : `Biên tập viên chọn thủ công tệp ${video.filename}`,
     });
-    setPickerSceneId(null);
+    setPickerTarget(null);
     setPickerQuery('');
   };
 
-  const exportSummary = useMemo(() => {
-    if (!activeScript) return null;
-    return buildEditPackageSummary(activeScript, videos, windowsRootDir);
-  }, [activeScript, videos, windowsRootDir]);
-
-  const hasBrowserOnlyPaths = useMemo(() => {
-    if (!exportSummary) return false;
-    return exportSummary.entries.some((e) => !e.video.localDiskPath);
-  }, [exportSummary]);
-
-  const handleSaveWindowsRoot = (val: string) => {
-    setWindowsRootDir(val);
-    try {
-      window.localStorage.setItem(WINDOWS_ROOT_STORAGE_KEY, val);
-    } catch {
-      // ignore storage errors
-    }
-  };
-
-  const handleExportCutSheetCsv = () => {
-    if (!activeScript) return;
-    const csv = generateCutListCsv(activeScript, videos);
-    const slug = sanitizeAsciiSlug(activeScript.title, 42);
-    triggerTextOrBlobDownload(`${slug}_cut_list.csv`, csv, 'text/csv;charset=utf-8;');
-  };
-
-  const handleDownloadXmlOnly = () => {
-    if (!exportSummary || exportSummary.entries.length === 0) return;
-    const xml = generateFcp7Xml(exportSummary);
-    const slug = sanitizeAsciiSlug(exportSummary.script.title, 42);
-    triggerTextOrBlobDownload(`${slug}_Premiere_DaVinci.xml`, xml, 'application/xml;charset=utf-8;');
-    setLocalNotice(
-      'Đã tải file .XML (0 Token). Mở Premiere Pro / DaVinci Resolve -> File -> Import để nạp timeline.',
-    );
-  };
-
-  const handleDownloadBatOnly = () => {
-    if (!exportSummary || exportSummary.entries.length === 0) return;
-    const bat = generateWindowsFolderBat(exportSummary, {
-      mode: folderLinkMode,
-      windowsRootDir,
-    });
-    const slug = sanitizeAsciiSlug(exportSummary.script.title, 42);
-    triggerTextOrBlobDownload(
-      `Tao_Folder_${slug}.bat`,
-      bat,
-      'application/x-bat;charset=utf-8;',
-    );
-    setLocalNotice(
-      folderLinkMode === 'hardlink_0mb'
-        ? 'Đã tải file .BAT tạo folder 0 MB (Hardlink). Đặt file gần thư mục video gốc và bấm đúp để tạo folder riêng cho CapCut.'
-        : 'Đã tải file .BAT copy độc lập. Bấm đúp trên Windows để gom bản sao các cảnh vào thư mục riêng.',
-    );
-  };
-
-  const handleDownloadFullPackageZip = () => {
-    if (!activeScript || !exportSummary || exportSummary.entries.length === 0) return;
-    const slug = sanitizeAsciiSlug(activeScript.title, 36);
-    const xml = generateFcp7Xml(exportSummary);
-    const bat = generateWindowsFolderBat(exportSummary, {
-      mode: folderLinkMode,
-      windowsRootDir,
-    });
-    const csv = generateCutListCsv(activeScript, videos);
-    const readme = generateReadmeTxt(exportSummary, folderLinkMode);
-
-    const zipBlob = createStoreZipBlob([
-      { name: '00_Huong_Dan_Mo_Nhanh.txt', content: readme },
-      { name: '01_Timeline_Premiere_DaVinci.xml', content: xml },
-      { name: '02_Tao_Folder_CapCut_0MB.bat', content: bat },
-      { name: '03_Bang_Cat_Canh_CutList.csv', content: csv },
-    ]);
-
-    triggerTextOrBlobDownload(`GoiDung_${slug}.zip`, zipBlob);
-    setLocalNotice(
-      `Đã tải trọn bộ GoiDung_${slug}.zip (0 Token AI · nhẹ ~15 KB · không nhân đôi dung lượng video).`,
-    );
-    setShowExportModal(false);
-  };
-
   return (
-    <div className="space-y-5">
-      {/* Khung Nhập Kịch bản đa nguồn (Hỗ trợ Link từ mọi Mail khác nhau + Dán bảng trực tiếp) */}
-      <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-4 w-4 text-sky-400" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-white">
-                Nhập Kịch bản Quay &amp; Tự động Xếp Source cho Edit
-              </h2>
-            </div>
-            <p className="mt-1 text-xs text-slate-400">
-              Hỗ trợ đúng chuẩn bảng kịch bản 8 cột (Địa điểm, Cảnh, Nhân vật, Lời thoại, Cảnh quay, HOOK TEXT, Thời gian, Ref) và tự ghép với Kho Video Nguồn.
-            </p>
+    <div className="space-y-8">
+      {/* Khung Nhập Kịch bản tinh gọn */}
+      <section className="lux-glass rounded-2xl p-6 lg:p-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-amber-200/[0.08] pb-5">
+          <div className="flex items-center gap-3">
+            <FileSpreadsheet className="h-5 w-5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+            <h2 className="font-display text-2xl font-semibold tracking-[0.015em] text-amber-50">
+              Nhập Kịch bản Quay
+            </h2>
           </div>
 
-          <div className="inline-flex rounded-md border border-slate-700 bg-slate-900 p-0.5 text-xs">
+          <div className="inline-flex rounded-xl border border-amber-200/[0.1] bg-[#060813]/70 p-1 text-xs">
             <button
               type="button"
               onClick={() => setImportMode('link')}
-              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition-all whitespace-nowrap ${
                 importMode === 'link'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'lux-btn-gold'
+                  : 'text-slate-300 hover:text-amber-100'
               }`}
             >
-              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Link Sheets / Drive</span>
             </button>
             <button
               type="button"
               onClick={() => setImportMode('paste')}
-              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition-all whitespace-nowrap ${
                 importMode === 'paste'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'lux-btn-gold'
+                  : 'text-slate-300 hover:text-amber-100'
               }`}
             >
-              <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Dán bảng / Tải CSV</span>
+              <ClipboardPaste className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+              <span>Dán bảng / CSV</span>
             </button>
           </div>
         </div>
 
         {importMode === 'link' ? (
-          <form onSubmit={handleLinkSubmit} className="mt-4 space-y-3">
-            <div className="flex flex-col gap-2.5 sm:flex-row">
-              <input
-                type="url"
-                value={sheetUrl}
-                onChange={(e) => setSheetUrl(e.target.value)}
-                placeholder="Dán link Google Sheets hoặc Google Drive (ví dụ: https://docs.google.com/spreadsheets/d/...)"
-                className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-              />
+          <form onSubmit={handleLinkSubmit} className="space-y-4">
+            <div className="space-y-2.5">
+              {linkInputs.map((urlVal, idx) => (
+                <div key={idx} className="flex items-center gap-3">
+                  <span className="w-7 shrink-0 text-center text-xs text-slate-500 tabular-nums">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <input
+                    type="url"
+                    value={urlVal}
+                    onChange={(e) => handleUpdateLinkRow(idx, e.target.value)}
+                    onPaste={(e) => handleLinkRowPaste(idx, e)}
+                    placeholder="Dán link Google Sheets / Drive (có thể dán nhiều dòng link cùng lúc)..."
+                    className="lux-input flex-1 rounded-xl px-4 py-2.5 text-xs"
+                  />
+                  {linkInputs.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={`Xóa dòng link #${idx + 1}`}
+                      onClick={() => handleRemoveLinkRow(idx)}
+                      className="lux-btn-ghost rounded-xl p-2.5 text-slate-400 hover:border-rose-400/40 hover:text-rose-300"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="relative flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={handleAddLinkRow}
+                  className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Thêm link</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={() => setShowDemoMenu((v) => !v)}
+                  className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-slate-300 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Dữ liệu mẫu</span>
+                </button>
+
+                {linkInputs.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={isImporting}
+                    onClick={() => {
+                      setLinkInputs(['']);
+                      setBatchImportResults(null);
+                    }}
+                    className="px-2.5 py-1.5 text-xs text-slate-400 hover:text-amber-100 disabled:opacity-50"
+                  >
+                    Xóa ({linkInputs.length})
+                  </button>
+                )}
+
+                {showDemoMenu && (
+                  <div className="lux-modal absolute left-0 top-full z-20 mt-2 w-72 rounded-2xl p-2 space-y-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkInputs([SIMULATED_SINGLE_LINK_FIVE_SCRIPTS]);
+                        setBatchImportResults(null);
+                        setLocalError(null);
+                        setShowDemoMenu(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-slate-200 hover:bg-white/[0.05] hover:text-amber-100"
+                    >
+                      <span>Điền 1 Link (5 kịch bản gộp)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkInputs(SIMULATED_DEMO_SHEET_LINKS);
+                        setBatchImportResults(null);
+                        setLocalError(null);
+                        setShowDemoMenu(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-slate-200 hover:bg-white/[0.05] hover:text-amber-100"
+                    >
+                      <span>Điền 5 Link (3–4 kịch bản/link)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunSimulatedFiveWithScale()}
+                      className="flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left font-medium text-amber-200 hover:bg-amber-300/[0.12]"
+                    >
+                      <span>Chạy thử 5 Link + 1.000 Source</span>
+                    </button>
+                    {onToggleScaleArchive && (
+                      <label className="flex cursor-pointer items-center justify-between border-t border-amber-200/[0.08] px-3.5 pt-2.5 pb-1.5 text-[11px] text-slate-300">
+                        <span>Kho 1.000 source mẫu</span>
+                        <input
+                          type="checkbox"
+                          checked={includeScaleArchive}
+                          onChange={(e) => onToggleScaleArchive(e.target.checked)}
+                          className="accent-amber-400"
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="submit"
-                disabled={isImporting}
-                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap"
+                disabled={isImporting || validLinkUrls.length === 0}
+                className="lux-btn-gold inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs disabled:opacity-50 whitespace-nowrap"
               >
                 {isImporting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 )}
-                <span>{isImporting ? 'Đang đọc & xếp source...' : 'Nhập Kịch bản từ Link'}</span>
+                <span>
+                  {isImporting
+                    ? `Đang đọc ${validLinkUrls.length} link...`
+                    : validLinkUrls.length > 1
+                      ? `Nhập ${validLinkUrls.length} Link`
+                      : 'Nhập Kịch bản'}
+                </span>
               </button>
             </div>
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              Dùng được cho Sheet từ <span className="text-slate-200 font-medium">bất kỳ tài khoản Gmail nào khác</span> miễn file đang bật{' '}
-              <span className="text-sky-300 font-medium">Chia sẻ → Bất kỳ ai có đường dẫn (Người xem)</span>. Nếu file đang khóa riêng tư nội bộ ở mail khác và chưa bật chia sẻ link, hãy chuyển qua tab{' '}
-              <button
-                type="button"
-                onClick={() => setImportMode('paste')}
-                className="text-sky-400 underline hover:text-sky-300"
-              >
-                Dán bảng / Tải CSV
-              </button>{' '}
-              để copy-paste trực tiếp trong 3 giây.
-            </p>
           </form>
         ) : (
-          <div className="mt-4 space-y-3">
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="space-y-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <input
                 type="text"
                 value={pasteTitle}
                 onChange={(e) => setPasteTitle(e.target.value)}
-                placeholder="Tên kịch bản (tùy chọn — bỏ trống sẽ tự đọc từ dòng tiêu đề trong bảng)"
-                className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                placeholder="Tên kịch bản (tùy chọn — bỏ trống tự đọc từ bảng)"
+                className="lux-input flex-1 rounded-xl px-4 py-2.5 text-xs"
               />
               <input
                 ref={csvFileInputRef}
@@ -481,9 +583,9 @@ export function ScriptPlannerView({
                 type="button"
                 disabled={isImporting}
                 onClick={() => csvFileInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white disabled:opacity-60 whitespace-nowrap"
+                className="lux-btn-ghost inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-medium disabled:opacity-60 whitespace-nowrap"
               >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <Upload className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Tải tệp .CSV / .TSV</span>
               </button>
             </div>
@@ -492,119 +594,111 @@ export function ScriptPlannerView({
               rows={5}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder="Mở Google Sheets trên bất kỳ tài khoản Gmail nào → Quét chọn toàn bộ bảng kịch bản → Ctrl+C → bấm vào đây và nhấn Ctrl+V..."
-              className="w-full rounded-md border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              placeholder="Quét chọn bảng kịch bản trong Google Sheets hoặc Excel → Ctrl+C → Ctrl+V vào đây..."
+              className="lux-input w-full rounded-xl p-4 font-mono text-xs"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-[11px] text-slate-400">
-                Tự động tách đúng các ô xuống dòng và hỗ trợ dán cùng lúc nhiều kịch bản xếp nối tiếp trong 1 sheet.
-              </span>
+            <div className="flex justify-end">
               <button
                 type="button"
                 disabled={isImporting || !pasteText.trim()}
                 onClick={() => void handlePasteSubmit('pasted-table')}
-                className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50 whitespace-nowrap"
+                className="lux-btn-gold inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs disabled:opacity-50 whitespace-nowrap"
               >
                 {isImporting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 )}
-                <span>{isImporting ? 'Đang phân tích bảng...' : 'Phân tích & Xếp Source'}</span>
+                <span>{isImporting ? 'Đang xử lý...' : 'Phân tích & Nhập'}</span>
               </button>
             </div>
           </div>
         )}
 
         {localError && (
-          <div className="mt-3 flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+          <div className="flex items-start gap-2.5 rounded-xl border border-rose-400/30 bg-rose-950/35 px-4 py-3 text-xs text-rose-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" strokeWidth={1.5} aria-hidden="true" />
             <span>{localError}</span>
           </div>
         )}
 
         {localNotice && (
-          <div className="mt-3 flex items-start gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-            <span>{localNotice}</span>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/25 bg-emerald-950/25 px-4 py-3 text-xs text-emerald-100">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" strokeWidth={1.5} aria-hidden="true" />
+              <span>{localNotice}</span>
+            </div>
+            {onOpenBatchFolderOrganizer && scripts.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenBatchFolderOrganizer}
+                className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs whitespace-nowrap"
+              >
+                <span>Sang Bước 02 ({scripts.length} KB)</span>
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {batchImportResults && batchImportResults.some((r) => !r.ok) && (
+          <div className="border-t border-amber-200/[0.08] pt-3 space-y-1.5 text-[11px]">
+            {batchImportResults
+              .filter((item) => !item.ok)
+              .map((item, i) => (
+                <div key={`${item.url}_${i}`} className="flex items-center justify-between gap-2 text-rose-300">
+                  <span className="truncate font-mono max-w-md">{item.url}</span>
+                  <span>{item.error}</span>
+                </div>
+              ))}
           </div>
         )}
       </section>
 
-      {/* Thanh chọn Kịch bản & Xuất file cho Editor */}
+      {/* Danh sách Kịch bản đã tách & Chi tiết từng cảnh */}
       {activeScript ? (
         <>
-          <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
-                <select
-                  aria-label="Chọn kịch bản"
-                  value={activeScript.id}
-                  onChange={(e) => onSelectScript(e.target.value)}
-                  className="max-w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-semibold text-white focus:border-sky-500 focus:outline-none sm:min-w-[340px]"
-                >
-                  {scripts.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title} ({s.scenes.length} cảnh)
-                    </option>
-                  ))}
-                </select>
-
-                <span className="text-xs font-medium text-emerald-400">
-                  {activeScript.approvalStatus || 'CHỜ DUYỆT'}
+          <section className="lux-glass rounded-2xl p-6 lg:p-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-amber-200/[0.08] pb-5">
+              <div className="flex flex-wrap items-center gap-4 min-w-0">
+                <span className="font-display text-xl font-semibold text-amber-50">
+                  <span className="font-body text-lg tabular-nums">{scripts.length}</span> Kịch bản ·{' '}
+                  <span className="font-body text-lg tabular-nums">
+                    {scripts.reduce((sum, s) => sum + s.scenes.length, 0)}
+                  </span>{' '}
+                  cảnh
                 </span>
 
-                <span className="text-xs text-slate-400">
-                  {SOURCE_TYPE_LABELS[activeScript.sourceType]}
-                </span>
-
-                {activeScript.sourceUrl && (
-                  <a
-                    href={activeScript.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300"
-                  >
-                    <span>Mở Sheet gốc</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
+                {scripts.length > 1 && (
+                  <div className="inline-flex rounded-xl border border-amber-200/[0.1] bg-[#060813]/70 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setViewScope('single')}
+                      className={`rounded-lg px-3 py-1 font-medium whitespace-nowrap transition-all ${
+                        viewScope === 'single'
+                          ? 'lux-btn-gold'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Xem 1 KB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewScope('all')}
+                      className={`rounded-lg px-3 py-1 font-medium whitespace-nowrap transition-all ${
+                        viewScope === 'all'
+                          ? 'lux-btn-gold'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Tất cả ({scripts.length})
+                    </button>
+                  </div>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isMatching}
-                  onClick={() => void handleRunAutoMatch()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-60 whitespace-nowrap"
-                >
-                  {isMatching ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>{isMatching ? 'Đang ghép lại...' : 'AI Tự động Xếp Source'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowExportModal(true)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 whitespace-nowrap"
-                >
-                  <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Xuất gói Dựng (XML · Folder 0 MB)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleExportCutSheetCsv}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>.CSV</span>
-                </button>
-
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 {confirmDeleteId === activeScript.id ? (
                   <div className="inline-flex items-center gap-1.5">
                     <button
@@ -613,14 +707,14 @@ export function ScriptPlannerView({
                         void onDeleteScript(activeScript.id);
                         setConfirmDeleteId(null);
                       }}
-                      className="rounded-md bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                      className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-400"
                     >
-                      Xác nhận xóa
+                      Xóa KB này
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(null)}
-                      className="rounded-md border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:text-white"
+                      className="lux-btn-ghost rounded-xl px-3 py-1.5 text-xs"
                     >
                       Hủy
                     </button>
@@ -628,382 +722,439 @@ export function ScriptPlannerView({
                 ) : (
                   <button
                     type="button"
-                    aria-label="Xóa kịch bản này"
+                    aria-label="Xóa kịch bản đang chọn"
                     onClick={() => setConfirmDeleteId(activeScript.id)}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-800 px-2.5 py-1.5 text-xs text-slate-400 hover:border-rose-500/40 hover:text-rose-400"
+                    className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300 transition-colors"
                   >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Xóa</span>
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Xóa KB</span>
+                  </button>
+                )}
+
+                {scripts.length > 1 && onClearAllScripts && (
+                  confirmClearAll ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onClearAllScripts();
+                          setConfirmClearAll(false);
+                          setLocalNotice('Đã xóa toàn bộ kịch bản.');
+                        }}
+                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-400"
+                      >
+                        Xác nhận xóa ({scripts.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearAll(false)}
+                        className="lux-btn-ghost rounded-xl px-3 py-1.5 text-xs"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAll(true)}
+                      className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-300 transition-colors"
+                    >
+                      <span>Xóa hết</span>
+                    </button>
+                  )
+                )}
+
+                {onNavigateToLibrary && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToLibrary}
+                    className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs whitespace-nowrap"
+                  >
+                    <span>Chọn Nguồn &amp; Chia Folder</span>
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                 )}
               </div>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-3 text-xs text-slate-400">
-              <div className="flex flex-wrap items-center gap-6 tabular-nums">
-                <div>
-                  Tổng phân cảnh:{' '}
-                  <span className="font-semibold text-white">{activeScript.scenes.length}</span>
-                </div>
-                <div>
-                  Đã có Video Source:{' '}
-                  <span className="font-semibold text-sky-400">
-                    {matchedCount}/{activeScript.scenes.length}
-                  </span>
-                </div>
-                <div>
-                  Đã chốt Edit:{' '}
-                  <span className="font-semibold text-emerald-400">
-                    {confirmedCount}/{activeScript.scenes.length}
-                  </span>
-                </div>
-                <div>
-                  Tổng thời lượng kịch bản:{' '}
-                  <span className="font-semibold text-slate-200">
-                    {activeScript.scenes.reduce((s, r) => s + (r.durationTargetSec || 0), 0)}s
-                  </span>
-                </div>
-              </div>
+            {/* Nhóm theo từng tên Sheet — ẩn link URL dài thô */}
+            <div className="space-y-5">
+              {scriptsByLinkGroup.map((group) => (
+                <div key={group.key} className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-medium text-amber-200 truncate">
+                        {group.sheetName}
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                        · {group.items.length} kịch bản
+                      </span>
+                    </div>
+                    {group.sourceUrl && (
+                      <a
+                        href={group.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-amber-200 shrink-0 transition-colors"
+                      >
+                        <span>Mở Sheet</span>
+                        <ExternalLink className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
 
-              {onNavigateToLibrary && (
-                <button
-                  type="button"
-                  onClick={onNavigateToLibrary}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 whitespace-nowrap"
-                >
-                  <span>Bước 02: Nạp &amp; Lọc Source cho Kịch bản này</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              )}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    {group.items.map(({ script: sc, globalIndex }) => {
+                      const isSelected = sc.id === activeScript.id;
+                      const matchedCount = sc.scenes.filter(
+                        (r) => r.matchedVideoId && videoMap.has(r.matchedVideoId),
+                      ).length;
+                      const dur = sc.scenes.reduce((s, r) => s + (r.durationTargetSec || 0), 0);
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectScript(sc.id);
+                            setViewScope('single');
+                          }}
+                          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-all duration-200 ${
+                            isSelected && viewScope === 'single'
+                              ? 'border-amber-300/50 bg-amber-300/[0.09] shadow-[inset_0_1px_0_0_rgba(253,230,138,0.18)]'
+                              : 'border-amber-200/[0.07] bg-white/[0.02] hover:border-amber-200/[0.18] hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-semibold text-amber-300 tabular-nums shrink-0">
+                                KB{String(globalIndex + 1).padStart(2, '0')}
+                              </span>
+                              <span className="truncate text-xs font-medium text-slate-100">
+                                {sc.title}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 text-[11px] text-slate-400 tabular-nums">
+                              {sc.scenes.length} cảnh · {dur}s ·{' '}
+                              <span className={matchedCount === sc.scenes.length ? 'text-emerald-300' : 'text-amber-200'}>
+                                {matchedCount}/{sc.scenes.length} khớp
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
-
-            {(() => {
-              const locations = Array.from(
-                new Set(activeScript.scenes.map((s) => s.location.trim()).filter(Boolean)),
-              );
-              const refs = Array.from(
-                new Set(activeScript.scenes.map((s) => s.refCode.trim()).filter(Boolean)),
-              );
-              if (locations.length === 0 && refs.length === 0) return null;
-              return (
-                <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 rounded bg-slate-950/70 px-3 py-2 text-[11px] text-slate-300">
-                  <span className="font-semibold text-slate-400">Từ khóa đang dùng để lọc Source:</span>
-                  {locations.length > 0 && (
-                    <span>
-                      Bối cảnh: <span className="text-sky-300">{locations.join(' · ')}</span>
-                    </span>
-                  )}
-                  {refs.length > 0 && (
-                    <span>
-                      Mã Ref/SP: <span className="font-mono text-violet-300">{refs.join(', ')}</span>
-                    </span>
-                  )}
-                </div>
-              );
-            })()}
           </section>
 
-          {/* Bảng Kịch bản & Ghép Source từng phân cảnh */}
-          <section className="space-y-3">
-            {activeScript.scenes.map((scene) => {
-              const matchedVideo = scene.matchedVideoId
-                ? videoMap.get(scene.matchedVideoId)
-                : undefined;
-              const matchedSegment =
-                matchedVideo && scene.matchedSegmentId
-                  ? matchedVideo.segments.find((s) => s.id === scene.matchedSegmentId)
-                  : undefined;
-
-              return (
-                <article
-                  key={scene.id}
-                  className={`rounded-lg border bg-[#111827] p-4 transition-colors ${
-                    scene.confirmedForEdit
-                      ? 'border-emerald-500/40'
-                      : 'border-slate-800/90 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-                    {/* Cột trái: Nội dung Kịch bản (7/12) */}
-                    <div className="space-y-2.5 xl:col-span-7">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
-                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono font-semibold text-sky-300 tabular-nums">
-                            Cảnh {scene.sceneNumber}
-                          </span>
-                          {scene.timeRange && (
-                            <span className="font-mono font-medium text-amber-300 tabular-nums">
-                              {scene.timeRange}
-                              {scene.durationTargetSec > 0 ? ` (${scene.durationTargetSec}s)` : ''}
-                            </span>
-                          )}
-                          {scene.location && (
-                            <span className="font-medium text-slate-200">{scene.location}</span>
-                          )}
-                          {scene.character && (
-                            <span className="text-slate-400">· {scene.character}</span>
-                          )}
-                        </div>
-
-                        {scene.refCode && (
-                          <span className="font-mono text-[11px] font-medium text-violet-300">
-                            Ref: {scene.refCode}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                        <div>
-                          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                            Cảnh quay &amp; Góc máy
-                          </div>
-                          <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-slate-200">
-                            {scene.visualShot || 'Chưa ghi mô tả cảnh quay.'}
-                          </p>
-                        </div>
-
-                        <div>
-                          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                            Lời thoại
-                          </div>
-                          <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-slate-300">
-                            {scene.dialogue || '—'}
-                          </p>
-                        </div>
-                      </div>
-
-                      {scene.hookText && (
-                        <div className="rounded border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs">
-                          <span className="font-medium text-slate-400">HOOK TEXT: </span>
-                          <span className="whitespace-pre-line text-sky-200">{scene.hookText}</span>
-                        </div>
-                      )}
+          {/* Danh sách phân cảnh — thẻ kính khói đơn lớp thoáng sạch */}
+          {(viewScope === 'all' ? scripts : [activeScript]).map((scriptItem, sIdx) => {
+            const globalIdx = scripts.findIndex((x) => x.id === scriptItem.id);
+            return (
+              <section key={scriptItem.id} className="space-y-5">
+                {viewScope === 'all' && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/[0.08] pb-3 pt-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-xs font-semibold text-amber-300 tabular-nums">
+                        KB{String((globalIdx >= 0 ? globalIdx : sIdx) + 1).padStart(2, '0')}
+                      </span>
+                      <h3 className="font-display truncate text-xl font-semibold text-amber-50">
+                        {scriptItem.title}
+                      </h3>
                     </div>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      {scriptItem.scenes.length} cảnh ·{' '}
+                      {scriptItem.scenes.reduce((s, r) => s + (r.durationTargetSec || 0), 0)}s
+                    </span>
+                  </div>
+                )}
 
-                    {/* Cột phải: Source Video gợi ý & Điều khiển cho Edit (5/12) */}
-                    <div className="flex flex-col justify-between gap-3 rounded-md border border-slate-800 bg-slate-950/70 p-3 xl:col-span-5">
-                      {matchedVideo ? (
-                        <div className="space-y-2.5">
-                          <div className="flex items-start gap-3">
-                            <div className="w-32 shrink-0">
-                              <MediaThumbnail
-                                src={matchedSegment?.thumbnailUrl ?? matchedVideo.thumbnailUrl}
-                                alt={matchedVideo.filename}
-                                durationSec={
-                                  matchedSegment
-                                    ? matchedSegment.durationSec
-                                    : matchedVideo.metadata.durationSec
-                                }
-                              />
-                            </div>
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-xs font-semibold text-white">
-                                  {matchedVideo.filename}
+                {scriptItem.scenes.map((scene) => {
+                  const matchedVideo = scene.matchedVideoId
+                    ? videoMap.get(scene.matchedVideoId)
+                    : undefined;
+                  const matchedSegment =
+                    matchedVideo && scene.matchedSegmentId
+                      ? matchedVideo.segments.find((s) => s.id === scene.matchedSegmentId)
+                      : undefined;
+
+                  return (
+                    <article
+                      key={scene.id}
+                      className={`lux-glass rounded-2xl p-6 lg:p-7 transition-all duration-200 ${
+                        scene.confirmedForEdit
+                          ? 'border-emerald-400/35'
+                          : 'hover:border-amber-200/[0.16]'
+                      }`}
+                    >
+                      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                        {/* Cột trái: Nội dung Kịch bản (7/12) */}
+                        <div className="space-y-4 xl:col-span-7">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/[0.07] pb-3.5">
+                            <div className="flex flex-wrap items-center gap-3 text-xs">
+                              <span className="font-semibold text-amber-300 tabular-nums">
+                                Cảnh {scene.sceneNumber}
+                              </span>
+                              {scene.timeRange && (
+                                <span className="text-slate-300 tabular-nums">
+                                  {scene.timeRange}
+                                  {scene.durationTargetSec > 0 ? ` (${scene.durationTargetSec}s)` : ''}
                                 </span>
-                                {typeof scene.matchConfidence === 'number' && (
-                                  <span className="shrink-0 font-mono text-[11px] font-semibold text-sky-400 tabular-nums">
-                                    {Math.round(scene.matchConfidence * 100)}%
-                                  </span>
+                              )}
+                              {scene.location && (
+                                <span className="font-medium text-slate-100">{scene.location}</span>
+                              )}
+                              {scene.character && (
+                                <span className="text-slate-400">· {scene.character}</span>
+                              )}
+                            </div>
+
+                            {scene.refCode && (
+                              <span className="text-[11px] font-medium text-indigo-300 tabular-nums">
+                                {scene.refCode}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                            <div>
+                              <div className="text-[11px] font-medium text-slate-400">
+                                Cảnh quay &amp; Góc máy
+                              </div>
+                              <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-slate-100">
+                                {scene.visualShot || 'Chưa ghi mô tả cảnh quay.'}
+                              </p>
+                            </div>
+
+                            <div>
+                              <div className="text-[11px] font-medium text-slate-400">
+                                Lời thoại
+                              </div>
+                              <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-slate-300">
+                                {scene.dialogue || '—'}
+                              </p>
+                            </div>
+                          </div>
+
+                          {scene.hookText && (
+                            <div className="pt-1 text-xs">
+                              <span className="text-slate-400">Hook · </span>
+                              <span className="whitespace-pre-line text-amber-200">{scene.hookText}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Cột phải: Source đại diện — phân cách bằng đường mảnh */}
+                        <div className="flex flex-col justify-between gap-4 xl:col-span-5 xl:border-l xl:border-amber-200/[0.08] xl:pl-6">
+                          {matchedVideo ? (
+                            <div className="space-y-3">
+                              <div className="flex items-start gap-4">
+                                <div className="w-36 shrink-0">
+                                  <MediaThumbnail
+                                    src={matchedSegment?.thumbnailUrl ?? matchedVideo.thumbnailUrl}
+                                    alt={matchedVideo.filename}
+                                    durationSec={
+                                      matchedSegment
+                                        ? matchedSegment.durationSec
+                                        : matchedVideo.metadata.durationSec
+                                    }
+                                  />
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="truncate text-xs font-semibold text-amber-50">
+                                    {matchedVideo.filename}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400 truncate">
+                                    <FolderOpen className="h-3 w-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                                    <span className="truncate">
+                                      {matchedVideo.videoAnalysis?.mainCategory ||
+                                        matchedVideo.relativePath ||
+                                        'Kho Video Nguồn'}
+                                    </span>
+                                  </div>
+
+                                  {matchedSegment ? (
+                                    <div className="text-[11px] text-emerald-300">
+                                      <span className="tabular-nums">
+                                        {matchedSegment.startTimecode}–{matchedSegment.endTimecode}
+                                      </span>{' '}
+                                      <span>· {matchedSegment.title}</span>
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-slate-400 tabular-nums">
+                                      Toàn bộ file ({formatTimecode(matchedVideo.metadata.durationSec)})
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {scene.alternativeMatches && scene.alternativeMatches.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                  <span className="text-slate-500">Đổi nhanh:</span>
+                                  {scene.alternativeMatches.map((alt, i) => {
+                                    const altVid = videoMap.get(alt.videoId);
+                                    if (!altVid) return null;
+                                    const altSeg = alt.segmentId
+                                      ? altVid.segments.find((s) => s.id === alt.segmentId)
+                                      : undefined;
+                                    return (
+                                      <button
+                                        key={`${alt.videoId}_${alt.segmentId ?? i}`}
+                                        type="button"
+                                        onClick={() =>
+                                          void patchScene(scriptItem.id, scene.id, {
+                                            matchedVideoId: alt.videoId,
+                                            matchedSegmentId: alt.segmentId,
+                                            matchConfidence: alt.score,
+                                            matchReason: alt.reason,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 text-slate-300 hover:text-amber-200 underline decoration-white/15 underline-offset-2"
+                                      >
+                                        <span className="max-w-[130px] truncate">{altVid.filename}</span>
+                                        {altSeg && (
+                                          <span className="text-amber-300 tabular-nums">
+                                            {altSeg.startTimecode}
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-start justify-center gap-1.5 py-2">
+                              <span className="text-xs font-medium text-amber-200">
+                                Chưa gắn Source cho cảnh này
+                              </span>
+                              {onNavigateToLibrary && (
+                                <button
+                                  type="button"
+                                  onClick={onNavigateToLibrary}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300 hover:text-amber-200"
+                                >
+                                  <span>Chọn nguồn ở Bước 02</span>
+                                  <ArrowRight className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Ghi chú & Thao tác */}
+                          <div className="space-y-3 border-t border-amber-200/[0.07] pt-3.5">
+                            <input
+                              type="text"
+                              value={noteDrafts[scene.id] ?? ''}
+                              onChange={(e) =>
+                                setNoteDrafts((prev) => ({ ...prev, [scene.id]: e.target.value }))
+                              }
+                              onBlur={() => {
+                                const draft = noteDrafts[scene.id] ?? '';
+                                if (draft !== (scene.editorNote ?? '')) {
+                                  void patchScene(scriptItem.id, scene.id, { editorNote: draft });
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  (e.currentTarget as HTMLInputElement).blur();
+                                }
+                              }}
+                              placeholder="Ghi chú cho editor..."
+                              className="lux-input w-full rounded-xl px-3.5 py-2 text-[11px]"
+                            />
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {matchedVideo && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenVideo(matchedVideo.id, matchedSegment?.id)}
+                                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium"
+                                  >
+                                    <Play className="h-3 w-3 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                                    <span>Xem</span>
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPickerTarget({ scriptId: scriptItem.id, sceneId: scene.id });
+                                    setPickerQuery('');
+                                    setPickerCategory('all');
+                                  }}
+                                  className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium text-amber-200"
+                                >
+                                  <Film className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{matchedVideo ? 'Đổi Source' : 'Chọn Source'}</span>
+                                </button>
+
+                                {matchedVideo && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void patchScene(scriptItem.id, scene.id, {
+                                        matchedVideoId: undefined,
+                                        matchedSegmentId: undefined,
+                                        matchConfidence: undefined,
+                                        matchReason: undefined,
+                                      })
+                                    }
+                                    className="px-2 py-1 text-[11px] text-slate-500 hover:text-rose-300 transition-colors"
+                                  >
+                                    Gỡ
+                                  </button>
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-1.5 text-[11px] text-slate-400 truncate">
-                                <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                <span className="truncate">
-                                  {matchedVideo.localDiskPath ||
-                                    matchedVideo.relativePath ||
-                                    matchedVideo.videoAnalysis?.mainCategory ||
-                                    'Kho Video Nguồn'}
-                                </span>
-                              </div>
-
-                              {matchedSegment ? (
-                                <div className="text-[11px] text-emerald-300">
-                                  <span className="font-mono font-medium tabular-nums">
-                                    [{matchedSegment.startTimecode}–{matchedSegment.endTimecode}]
-                                  </span>{' '}
-                                  <span>{matchedSegment.title}</span>
-                                </div>
-                              ) : (
-                                <div className="text-[11px] text-slate-300">
-                                  Sử dụng trực tiếp tệp gốc ({formatTimecode(matchedVideo.metadata.durationSec)})
-                                </div>
-                              )}
-
-                              {scene.matchReason && (
-                                <p className="text-[11px] leading-snug text-slate-400">
-                                  {scene.matchReason}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Gợi ý source thay thế nhanh */}
-                          {scene.alternativeMatches && scene.alternativeMatches.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
-                              <span className="text-slate-500">Gợi ý khác:</span>
-                              {scene.alternativeMatches.map((alt, i) => {
-                                const altVid = videoMap.get(alt.videoId);
-                                if (!altVid) return null;
-                                const altSeg = alt.segmentId
-                                  ? altVid.segments.find((s) => s.id === alt.segmentId)
-                                  : undefined;
-                                return (
-                                  <button
-                                    key={`${alt.videoId}_${alt.segmentId ?? i}`}
-                                    type="button"
-                                    onClick={() =>
-                                      void patchScene(scene.id, {
-                                        matchedVideoId: alt.videoId,
-                                        matchedSegmentId: alt.segmentId,
-                                        matchConfidence: alt.score,
-                                        matchReason: alt.reason,
-                                      })
-                                    }
-                                    title={alt.reason}
-                                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:border-sky-500/50 hover:text-white"
-                                  >
-                                    <span className="max-w-[140px] truncate">{altVid.filename}</span>
-                                    {altSeg && (
-                                      <span className="font-mono text-sky-300">
-                                        {altSeg.startTimecode}
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-start justify-center gap-1.5 py-2">
-                          <span className="text-xs font-medium text-amber-300">
-                            Chưa tìm thấy Source tự động phù hợp
-                          </span>
-                          <p className="text-[11px] text-slate-400">
-                            Hãy chọn thủ công bên dưới hoặc quay về Bước 01 nạp thêm video rồi bấm &quot;AI Tự động Xếp Source&quot;.
-                          </p>
-                          {onNavigateToLibrary && (
-                            <button
-                              type="button"
-                              onClick={onNavigateToLibrary}
-                              className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-sky-400 hover:text-sky-300"
-                            >
-                              <span>Quay về Bước 01 nạp thêm Clip</span>
-                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Ghi chú editor & Các nút thao tác */}
-                      <div className="space-y-2 border-t border-slate-800/80 pt-2">
-                        <input
-                          type="text"
-                          value={noteDrafts[scene.id] ?? ''}
-                          onChange={(e) =>
-                            setNoteDrafts((prev) => ({ ...prev, [scene.id]: e.target.value }))
-                          }
-                          onBlur={() => {
-                            const draft = noteDrafts[scene.id] ?? '';
-                            if (draft !== (scene.editorNote ?? '')) {
-                              void patchScene(scene.id, { editorNote: draft });
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              (e.currentTarget as HTMLInputElement).blur();
-                            }
-                          }}
-                          placeholder="Ghi chú cho editor (ví dụ: cắt nhịp nhanh 0.8x, chèn zoom)..."
-                          className="w-full rounded border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-                        />
-
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {matchedVideo && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenVideo(matchedVideo.id, matchedSegment?.id)}
-                                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-500/50 hover:text-white"
-                              >
-                                <Play className="h-3 w-3 text-sky-400" aria-hidden="true" />
-                                <span>Xem clip</span>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPickerSceneId(scene.id);
-                                setPickerQuery('');
-                                setPickerCategory('all');
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:border-sky-500 hover:text-white"
-                            >
-                              <Film className="h-3 w-3" aria-hidden="true" />
-                              <span>{matchedVideo ? 'Đổi Source' : 'Chọn Source'}</span>
-                            </button>
-
-                            {matchedVideo && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void patchScene(scene.id, {
-                                    matchedVideoId: undefined,
-                                    matchedSegmentId: undefined,
-                                    matchConfidence: undefined,
-                                    matchReason: undefined,
+                                  void patchScene(scriptItem.id, scene.id, {
+                                    confirmedForEdit: !scene.confirmedForEdit,
                                   })
                                 }
-                                className="rounded px-2 py-1 text-[11px] text-slate-400 hover:text-rose-400"
+                                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-semibold transition-all ${
+                                  scene.confirmedForEdit
+                                    ? 'bg-emerald-400/15 text-emerald-200 border border-emerald-400/40 shadow-[0_0_16px_rgba(16,185,129,0.12)]'
+                                    : 'lux-btn-ghost text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200'
+                                }`}
                               >
-                                Gỡ
+                                <Check className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                <span>{scene.confirmedForEdit ? 'Đã chốt' : 'Chốt Edit'}</span>
                               </button>
-                            )}
+                            </div>
                           </div>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void patchScene(scene.id, {
-                                confirmedForEdit: !scene.confirmedForEdit,
-                              })
-                            }
-                            className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                              scene.confirmedForEdit
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : 'bg-slate-900 text-slate-300 border border-slate-700 hover:border-emerald-500/40 hover:text-emerald-300'
-                            }`}
-                          >
-                            <Check className="h-3 w-3" aria-hidden="true" />
-                            <span>{scene.confirmedForEdit ? 'Đã chốt Edit' : 'Chốt Edit'}</span>
-                          </button>
                         </div>
                       </div>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </section>
+                    </article>
+                  );
+                })}
+              </section>
+            );
+          })}
         </>
       ) : (
-        <section className="rounded-lg border border-dashed border-slate-800 bg-[#111827] p-8 text-center text-xs text-slate-400">
-          Chưa có kịch bản nào. Hãy dán link Google Sheets hoặc copy-paste bảng kịch bản ở phía trên để bắt đầu xếp source tự động.
+        <section className="lux-glass rounded-2xl border-dashed p-12 text-center text-xs text-slate-400">
+          Chưa có kịch bản nào. Dán link Google Sheets hoặc bảng kịch bản ở trên để bắt đầu.
         </section>
       )}
 
       {/* Modal chọn Source thủ công cho 1 cảnh */}
       {pickerScene && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-lg border border-slate-700 bg-[#0E1420] shadow-2xl">
-            <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-5 py-3.5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="lux-modal flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-4 border-b border-amber-200/[0.08] px-6 py-4">
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-white">
-                  Chọn Source cho Cảnh {pickerScene.sceneNumber}{' '}
-                  {pickerScene.timeRange ? `(${pickerScene.timeRange})` : ''}
+                <h3 className="font-display text-xl font-semibold text-amber-50">
+                  Chọn Source cho Cảnh <span className="font-body tabular-nums">{pickerScene.sceneNumber}</span>{' '}
+                  {pickerScene.timeRange ? (
+                    <span className="font-body text-sm text-amber-200/80 tabular-nums">({pickerScene.timeRange})</span>
+                  ) : null}
                 </h3>
                 <p className="mt-0.5 truncate text-xs text-slate-400">
                   {pickerScene.visualShot || pickerScene.dialogue}
@@ -1012,28 +1163,28 @@ export function ScriptPlannerView({
               <button
                 type="button"
                 aria-label="Đóng trình chọn Source"
-                onClick={() => setPickerSceneId(null)}
-                className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                onClick={() => setPickerTarget(null)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-white/[0.06] hover:text-white"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 border-b border-slate-800/80 px-5 py-3">
+            <div className="flex flex-wrap items-center gap-3 border-b border-amber-200/[0.07] px-6 py-3.5">
               <div className="relative flex-1 min-w-[220px]">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3.5 top-2.5 h-3.5 w-3.5 text-slate-400" strokeWidth={1.5} />
                 <input
                   type="text"
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
                   placeholder="Tìm theo tên file, thư mục, sản phẩm, hành động cảnh quay..."
-                  className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  className="lux-input w-full rounded-xl py-2 pl-9 pr-3 text-xs"
                 />
               </div>
               <select
                 value={pickerCategory}
                 onChange={(e) => setPickerCategory(e.target.value)}
-                className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                className="lux-input rounded-xl px-3.5 py-2 text-xs"
               >
                 <option value="all">Tất cả thư mục danh mục</option>
                 {pickerCategories.map((cat) => (
@@ -1044,20 +1195,17 @@ export function ScriptPlannerView({
               </select>
             </div>
 
-            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+            <div className="flex-1 divide-y divide-amber-200/[0.07] overflow-y-auto px-6 py-2">
               {filteredPickerVideos.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-400">
+                <div className="py-12 text-center text-xs text-slate-400">
                   Không tìm thấy video phù hợp với từ khóa lọc.
                 </div>
               ) : (
                 filteredPickerVideos.map((vid) => (
-                  <div
-                    key={vid.id}
-                    className="rounded-md border border-slate-800 bg-[#111827] p-3.5"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <div className="w-28 shrink-0">
+                  <div key={vid.id} className="py-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-4 min-w-0 flex-1">
+                        <div className="w-32 shrink-0">
                           <MediaThumbnail
                             src={vid.thumbnailUrl}
                             alt={vid.filename}
@@ -1065,7 +1213,7 @@ export function ScriptPlannerView({
                           />
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="truncate text-xs font-semibold text-white">
+                          <div className="truncate text-xs font-semibold text-amber-50">
                             {vid.filename}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate">
@@ -1085,22 +1233,22 @@ export function ScriptPlannerView({
                       <button
                         type="button"
                         onClick={() => void handleSelectPickerAsset(vid)}
-                        className="inline-flex items-center gap-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 shrink-0"
+                        className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs shrink-0"
                       >
                         <span>Chọn cả Video</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                       </button>
                     </div>
 
                     {vid.segments.length > 0 && (
-                      <div className="mt-3 space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                      <div className="ml-4 space-y-1.5 border-l border-amber-200/[0.1] pl-4">
                         {vid.segments.map((seg) => (
                           <div
                             key={seg.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-950/70 px-2.5 py-1.5 text-[11px]"
+                            className="flex flex-wrap items-center justify-between gap-2 py-1 text-[11px]"
                           >
                             <div className="min-w-0 flex-1">
-                              <span className="font-mono text-sky-300 tabular-nums">
+                              <span className="font-medium text-amber-300 tabular-nums">
                                 {seg.startTimecode}–{seg.endTimecode}
                               </span>{' '}
                               <span className="font-medium text-slate-200">{seg.title}</span>
@@ -1111,7 +1259,7 @@ export function ScriptPlannerView({
                             <button
                               type="button"
                               onClick={() => void handleSelectPickerAsset(vid, seg)}
-                              className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 font-medium text-sky-300 hover:border-sky-500 hover:text-white shrink-0"
+                              className="lux-btn-ghost rounded-xl px-3 py-1 font-medium text-amber-200 shrink-0"
                             >
                               Chọn phân cảnh này
                             </button>
@@ -1122,224 +1270,6 @@ export function ScriptPlannerView({
                   </div>
                 ))
               )}
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Modal Xuất gói Dựng tối ưu 0 Token & 0 MB ổ cứng */}
-      {showExportModal && activeScript && exportSummary && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-lg border border-slate-700 bg-[#0E1420] shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
-              <div>
-                <h3 className="text-sm font-semibold text-white">
-                  Xuất Gói Dựng Tối ưu (0 Token AI · 0 MB Dung lượng thừa)
-                </h3>
-                <p className="mt-1 text-xs text-slate-400">
-                  Dùng ngay dữ liệu đã xếp ({exportSummary.entries.length}/
-                  {activeScript.scenes.length} cảnh có source) — không gọi thêm AI, không nhân đôi file nặng.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Đóng hộp xuất gói dựng"
-                onClick={() => setShowExportModal(false)}
-                className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
-              {exportSummary.entries.length === 0 ? (
-                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-amber-200">
-                  Chưa có cảnh nào được gắn video source. Hãy bấm &quot;AI Tự động Xếp Source&quot; hoặc chọn thủ công ít nhất 1 cảnh trước khi xuất.
-                </div>
-              ) : (
-                <>
-                  {/* Tóm tắt tiết kiệm */}
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="rounded-md border border-slate-800 bg-slate-950/70 p-3">
-                      <div className="text-[11px] text-slate-400">Token AI tiêu tốn</div>
-                      <div className="mt-0.5 text-sm font-semibold text-emerald-400">0 Token</div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">
-                        Xuất trực tiếp từ bảng đã khớp
-                      </div>
-                    </div>
-                    <div className="rounded-md border border-slate-800 bg-slate-950/70 p-3">
-                      <div className="text-[11px] text-slate-400">Dung lượng gói tải về</div>
-                      <div className="mt-0.5 text-sm font-semibold text-sky-400">~15 KB</div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">
-                        Không nén file video vào ZIP
-                      </div>
-                    </div>
-                    <div className="rounded-md border border-slate-800 bg-slate-950/70 p-3">
-                      <div className="text-[11px] text-slate-400">Dung lượng ổ cứng phát sinh</div>
-                      <div className="mt-0.5 text-sm font-semibold text-emerald-400">
-                        {folderLinkMode === 'hardlink_0mb'
-                          ? '0 MB (Hardlink)'
-                          : formatFileSize(exportSummary.totalEstimatedSourceBytes)}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">
-                        {exportSummary.uniqueVideoCount} tệp gốc được giữ nguyên 100%
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Tùy chọn cơ chế tạo Folder cho CapCut */}
-                  <div className="space-y-2 rounded-md border border-slate-800 bg-[#111827] p-3.5">
-                    <div className="flex items-center gap-2 font-semibold text-slate-200">
-                      <FolderPlus className="h-4 w-4 text-sky-400" aria-hidden="true" />
-                      <span>Cách tạo Thư mục Cảnh riêng cho CapCut / Windows</span>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label
-                        className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 transition-colors ${
-                          folderLinkMode === 'hardlink_0mb'
-                            ? 'border-emerald-500/60 bg-emerald-500/10'
-                            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="folderLinkMode"
-                          checked={folderLinkMode === 'hardlink_0mb'}
-                          onChange={() => setFolderLinkMode('hardlink_0mb')}
-                          className="mt-0.5 accent-emerald-500"
-                        />
-                        <div>
-                          <div className="font-semibold text-emerald-300">
-                            Liên kết 0 MB (mklink /H) — Khuyên dùng
-                          </div>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                            Tạo folder chứa clip <span className="font-mono text-slate-200">01_Canh1_...</span> cùng ổ đĩa mà <strong>tốn 0 MB dung lượng</strong>. CapCut mở như file thật; xóa folder này cũng không mất file gốc.
-                          </p>
-                        </div>
-                      </label>
-
-                      <label
-                        className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 transition-colors ${
-                          folderLinkMode === 'copy_standalone'
-                            ? 'border-sky-500/60 bg-sky-500/10'
-                            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="folderLinkMode"
-                          checked={folderLinkMode === 'copy_standalone'}
-                          onChange={() => setFolderLinkMode('copy_standalone')}
-                          className="mt-0.5 accent-sky-500"
-                        />
-                        <div>
-                          <div className="font-semibold text-sky-300">
-                            Copy thành bản sao riêng (tốn dung lượng)
-                          </div>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                            Dùng khi bạn muốn chép folder sang USB, ổ cứng di động hoặc gửi sang máy tính khác để dựng.
-                          </p>
-                        </div>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Đường dẫn thư mục gốc trên Windows (nếu nạp qua trình duyệt) */}
-                  {hasBrowserOnlyPaths && (
-                    <div className="space-y-1.5 rounded-md border border-slate-800 bg-[#111827] p-3.5">
-                      <label className="flex items-center gap-2 font-medium text-slate-200">
-                        <HardDrive className="h-4 w-4 text-sky-400" aria-hidden="true" />
-                        <span>Thư mục chứa video gốc trên máy Windows của bạn (tùy chọn)</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={windowsRootDir}
-                        onChange={(e) => handleSaveWindowsRoot(e.target.value)}
-                        placeholder="Ví dụ: D:\QuayDung\Tet2026 (bỏ trống cũng được — khi chạy file .BAT máy sẽ tự hỏi hoặc lấy cùng thư mục)"
-                        className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-                      />
-                      <p className="text-[11px] text-slate-400">
-                        Trình duyệt bảo mật không tự đọc tên ổ đĩa (C:/D:). Điền 1 lần để file .XML và .BAT trỏ thẳng tới đúng thư mục trên máy bạn.
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Xem trước danh sách clip sẽ xếp */}
-                  <div className="rounded-md border border-slate-800 bg-slate-950/70">
-                    <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2 text-[11px] font-semibold text-slate-300">
-                      <span>Thứ tự Cảnh sẽ xuất ra Timeline (.XML) &amp; Folder (CapCut)</span>
-                      {exportSummary.missingScenes.length > 0 && (
-                        <span className="text-amber-300">
-                          {exportSummary.missingScenes.length} cảnh chưa gắn source sẽ bỏ qua
-                        </span>
-                      )}
-                    </div>
-                    <div className="max-h-44 divide-y divide-slate-800/70 overflow-y-auto px-3.5">
-                      {exportSummary.entries.map((entry) => (
-                        <div
-                          key={`${entry.scene.id}_${entry.order}`}
-                          className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <span className="font-mono font-semibold text-sky-300">
-                              {entry.numberedClipFilename}
-                            </span>
-                            <div className="truncate text-slate-500">
-                              Nguồn: {entry.sourcePathWindows}
-                            </div>
-                          </div>
-                          <span className="shrink-0 font-mono text-emerald-300 tabular-nums">
-                            {formatTimecode(entry.inSec)} – {formatTimecode(entry.outSec)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-5 py-3.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={exportSummary.entries.length === 0}
-                  onClick={handleDownloadXmlOnly}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-white disabled:opacity-50"
-                >
-                  <FileCode2 className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                  <span>Chỉ .XML (Premiere / DaVinci)</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={exportSummary.entries.length === 0}
-                  onClick={handleDownloadBatOnly}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/50 hover:text-white disabled:opacity-50"
-                >
-                  <FolderPlus className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                  <span>Chỉ .BAT Folder 0 MB (CapCut)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleExportCutSheetCsv}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white"
-                >
-                  <Download className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                  <span>.CSV</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={exportSummary.entries.length === 0}
-                onClick={handleDownloadFullPackageZip}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-              >
-                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Tải trọn bộ Gói Dựng (.ZIP)</span>
-              </button>
             </div>
           </div>
         </div>

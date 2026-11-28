@@ -5,9 +5,9 @@ import {
   FolderTree,
   GitMerge,
   Plus,
-  Sparkles,
   Tag,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -129,61 +129,58 @@ export function CategoriesView({
   return (
     <div className="space-y-6">
       {feedback && (
-        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+        <div className="lux-glass-subtle rounded-xl border-emerald-400/25 px-4 py-2.5 text-xs text-emerald-200">
           {feedback}
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Trái: Cây danh mục */}
-        <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-5 lg:col-span-7 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <FolderTree className="h-4 w-4 text-sky-400" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-white">
+        <section className="lux-glass rounded-2xl p-6 lg:p-8 lg:col-span-7 space-y-5">
+          <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-4">
+            <div className="flex items-center gap-2.5">
+              <FolderTree className="h-4 w-4 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+              <h2 className="font-display text-xl lg:text-2xl font-medium text-amber-50">
                 Cây Danh mục &amp; Danh mục con
               </h2>
             </div>
-            <span className="font-mono text-xs text-slate-400 tabular-nums">
+            <span className="text-xs text-slate-400 tabular-nums">
               {categories.length} mục
             </span>
           </div>
 
-          <div className="space-y-3">
+          <div className="divide-y divide-amber-200/[0.06]">
             {rootCategories.map((root) => {
               const children = categories.filter((c) => c.parentId === root.id);
               const rootCounts = countMap.get(root.name) ?? { videos: 0, segments: 0 };
 
               return (
-                <div
-                  key={root.id}
-                  className="rounded-md border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5"
-                >
+                <div key={root.id} className="py-4 first:pt-1 last:pb-1 space-y-2.5">
                   {editingId === root.id ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-white"
+                        className="lux-input rounded-lg px-2.5 py-1.5 text-xs text-white"
                       />
                       <input
                         type="text"
                         value={editDesc}
                         onChange={(e) => setEditDesc(e.target.value)}
-                        className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200"
+                        className="lux-input flex-1 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
                       />
                       <button
                         type="button"
                         onClick={() => handleSaveEdit(root.id)}
-                        className="rounded bg-emerald-500/20 px-2.5 py-1 text-xs text-emerald-300"
+                        className="rounded-lg border border-emerald-400/30 bg-emerald-400/15 px-3 py-1.5 text-xs font-medium text-emerald-200"
                       >
                         Lưu
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
-                        className="rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-300"
+                        className="lux-btn-ghost rounded-lg px-3 py-1.5 text-xs text-slate-300"
                       >
                         Hủy
                       </button>
@@ -194,7 +191,7 @@ export function CategoriesView({
                         <button
                           type="button"
                           onClick={() => onFilterLibraryByCategory(root.name)}
-                          className="text-sm font-semibold text-slate-100 hover:text-sky-300"
+                          className="text-sm font-medium text-amber-50 hover:text-amber-200 transition-colors"
                         >
                           {root.name}
                         </button>
@@ -202,7 +199,7 @@ export function CategoriesView({
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">
-                        <span className="font-mono text-xs text-slate-400 tabular-nums">
+                        <span className="text-xs text-slate-400 tabular-nums">
                           {rootCounts.videos} video · {rootCounts.segments} cảnh
                         </span>
                         <button
@@ -213,30 +210,30 @@ export function CategoriesView({
                             setEditName(root.name);
                             setEditDesc(root.description);
                           }}
-                          className="text-slate-400 hover:text-white"
+                          className="text-slate-400 hover:text-amber-200 transition-colors"
                         >
-                          <Edit2 className="h-3.5 w-3.5" />
+                          <Edit2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                         </button>
                         <button
                           type="button"
                           aria-label={`Xóa ${root.name}`}
                           onClick={() => handleDeleteCategory(root.id)}
-                          className="text-slate-400 hover:text-rose-400"
+                          className="text-slate-400 hover:text-rose-400 transition-colors"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                         </button>
                       </div>
                     </div>
                   )}
 
                   {children.length > 0 && (
-                    <div className="ml-4 divide-y divide-slate-800/70 border-t border-slate-800/70 pt-1">
+                    <div className="ml-4 border-l border-amber-200/[0.1] pl-4 divide-y divide-amber-200/[0.05]">
                       {children.map((sub) => {
                         const subCounts = countMap.get(sub.name) ?? { videos: 0, segments: 0 };
                         return (
                           <div
                             key={sub.id}
-                            className="flex items-center justify-between gap-3 py-2 text-xs"
+                            className="flex items-center justify-between gap-3 py-2.5 text-xs"
                           >
                             {editingId === sub.id ? (
                               <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -244,25 +241,25 @@ export function CategoriesView({
                                   type="text"
                                   value={editName}
                                   onChange={(e) => setEditName(e.target.value)}
-                                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                                  className="lux-input rounded-lg px-2.5 py-1 text-white"
                                 />
                                 <input
                                   type="text"
                                   value={editDesc}
                                   onChange={(e) => setEditDesc(e.target.value)}
-                                  className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200"
+                                  className="lux-input flex-1 rounded-lg px-2.5 py-1 text-slate-200"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => handleSaveEdit(sub.id)}
-                                  className="text-emerald-300"
+                                  className="text-emerald-300 hover:text-emerald-200"
                                 >
                                   Lưu
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setEditingId(null)}
-                                  className="text-slate-400"
+                                  className="text-slate-400 hover:text-white"
                                 >
                                   Hủy
                                 </button>
@@ -273,14 +270,14 @@ export function CategoriesView({
                                   <button
                                     type="button"
                                     onClick={() => onFilterLibraryByCategory(sub.name)}
-                                    className="font-medium text-slate-200 hover:text-sky-300"
+                                    className="font-medium text-slate-200 hover:text-amber-200 transition-colors"
                                   >
                                     {sub.name}
                                   </button>
                                   <span className="ml-2 text-slate-500">{sub.description}</span>
                                 </div>
                                 <div className="flex items-center gap-3 shrink-0">
-                                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                  <span className="text-[11px] text-slate-400 tabular-nums">
                                     {subCounts.videos}v · {subCounts.segments}c
                                   </span>
                                   <button
@@ -291,17 +288,17 @@ export function CategoriesView({
                                       setEditName(sub.name);
                                       setEditDesc(sub.description);
                                     }}
-                                    className="text-slate-500 hover:text-white"
+                                    className="text-slate-500 hover:text-amber-200 transition-colors"
                                   >
-                                    <Edit2 className="h-3 w-3" />
+                                    <Edit2 className="h-3 w-3" strokeWidth={1.5} />
                                   </button>
                                   <button
                                     type="button"
                                     aria-label={`Xóa ${sub.name}`}
                                     onClick={() => handleDeleteCategory(sub.id)}
-                                    className="text-slate-500 hover:text-rose-400"
+                                    className="text-slate-500 hover:text-rose-400 transition-colors"
                                   >
-                                    <Trash2 className="h-3 w-3" />
+                                    <Trash2 className="h-3 w-3" strokeWidth={1.5} />
                                   </button>
                                 </div>
                               </>
@@ -321,26 +318,28 @@ export function CategoriesView({
         <div className="lg:col-span-5 space-y-6">
           <form
             onSubmit={handleCreateCategory}
-            className="rounded-lg border border-slate-800/90 bg-[#111827] p-5 space-y-3 text-xs"
+            className="lux-glass rounded-2xl p-6 lg:p-7 space-y-4 text-xs"
           >
-            <h2 className="text-sm font-semibold text-white">Tạo Danh mục hoặc Danh mục con</h2>
+            <h2 className="font-display text-xl font-medium text-amber-50">
+              Tạo Danh mục hoặc Danh mục con
+            </h2>
             <div>
-              <label className="mb-1 block text-slate-400">Tên danh mục</label>
+              <label className="mb-1.5 block text-slate-400">Tên danh mục</label>
               <input
                 type="text"
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Vd: Hỏi đáp kích cỡ hoặc Cận cảnh đường may"
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="lux-input w-full rounded-lg px-3 py-2 text-slate-100"
               />
             </div>
             <div>
-              <label className="mb-1 block text-slate-400">Danh mục cha (tùy chọn)</label>
+              <label className="mb-1.5 block text-slate-400">Danh mục cha (tùy chọn)</label>
               <select
                 value={newParentId}
                 onChange={(e) => setNewParentId(e.target.value)}
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="lux-input w-full rounded-lg px-3 py-2 text-slate-100"
               >
                 <option value="">Danh mục cấp cao nhất</option>
                 {rootCategories.map((root) => (
@@ -351,36 +350,36 @@ export function CategoriesView({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-slate-400">Mô tả</label>
+              <label className="mb-1.5 block text-slate-400">Mô tả</label>
               <input
                 type="text"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
                 placeholder="Mô tả tiêu chí nhận diện cho Gemini và biên tập viên..."
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="lux-input w-full rounded-lg px-3 py-2 text-slate-100"
               />
             </div>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-sky-400"
+              className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
               <span>Thêm danh mục</span>
             </button>
           </form>
 
           {/* Gộp danh mục trùng */}
-          <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-5 space-y-3 text-xs">
+          <section className="lux-glass rounded-2xl p-6 lg:p-7 space-y-4 text-xs">
             <div className="flex items-center gap-2">
-              <GitMerge className="h-4 w-4 text-sky-400" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-white">Gộp Danh mục Trùng lặp</h2>
+              <GitMerge className="h-4 w-4 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+              <h2 className="font-display text-xl font-medium text-amber-50">Gộp Danh mục Trùng lặp</h2>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <select
                 value={mergeSourceId}
                 onChange={(e) => setMergeSourceId(e.target.value)}
                 aria-label="Danh mục nguồn cần gộp"
-                className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                className="lux-input rounded-lg px-2.5 py-2 text-slate-100"
               >
                 <option value="">Nguồn (sẽ gộp bỏ)...</option>
                 {categories.map((c) => (
@@ -393,7 +392,7 @@ export function CategoriesView({
                 value={mergeTargetId}
                 onChange={(e) => setMergeTargetId(e.target.value)}
                 aria-label="Danh mục đích giữ lại"
-                className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                className="lux-input rounded-lg px-2.5 py-2 text-slate-100"
               >
                 <option value="">Đích (giữ lại)...</option>
                 {categories.map((c) => (
@@ -407,42 +406,39 @@ export function CategoriesView({
               type="button"
               disabled={!mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId}
               onClick={handleMerge}
-              className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:text-white disabled:opacity-40"
+              className="lux-btn-ghost rounded-lg px-3.5 py-2 font-medium disabled:opacity-40"
             >
               Gộp vào danh mục đích
             </button>
           </section>
 
           {/* Đề xuất từ AI */}
-          <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+          <section className="lux-glass rounded-2xl p-6 lg:p-7 space-y-4">
+            <div className="flex items-center justify-between gap-2 border-b border-amber-200/[0.08] pb-3.5">
               <div>
-                <h2 className="text-sm font-semibold text-white">Đề xuất Danh mục từ AI</h2>
-                <p className="text-xs text-slate-400">Khu vực duyệt riêng trước khi áp dụng</p>
+                <h2 className="font-display text-xl font-medium text-amber-50">Đề xuất Danh mục AI</h2>
+                <p className="text-xs text-slate-400">Duyệt riêng trước khi áp dụng</p>
               </div>
               <button
                 type="button"
                 disabled={isDiscovering}
                 onClick={onDiscoverCategories}
-                className="inline-flex items-center gap-1.5 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg border-amber-300/35 px-3 py-1.5 text-xs font-medium text-amber-200 disabled:opacity-50"
               >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <Wand2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>{isDiscovering ? 'Đang quét...' : 'Gợi ý bằng AI'}</span>
               </button>
             </div>
 
             {pendingSuggestions.length === 0 ? (
               <p className="py-4 text-xs text-slate-400">
-                Không có đề xuất nào đang chờ duyệt. Nhấn &quot;Gợi ý bằng AI&quot; để phân tích các mẫu nội dung lặp lại.
+                Chưa có đề xuất đang chờ duyệt.
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="divide-y divide-amber-200/[0.06]">
                 {pendingSuggestions.map((sug) => (
-                  <div
-                    key={sug.id}
-                    className="border-b border-slate-800/70 pb-3 last:border-b-0 last:pb-0 text-xs"
-                  >
-                    <div className="font-semibold text-slate-100">
+                  <div key={sug.id} className="py-3.5 first:pt-1 last:pb-1 text-xs">
+                    <div className="font-medium text-amber-50">
                       {sug.name}{' '}
                       {sug.parentCategoryName && (
                         <span className="font-normal text-slate-400">
@@ -451,21 +447,21 @@ export function CategoriesView({
                       )}
                     </div>
                     <p className="mt-1 text-slate-400">{sug.description}</p>
-                    <div className="mt-2 flex items-center gap-2">
+                    <div className="mt-2.5 flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => onRespondSuggestion(sug.id, 'accepted')}
-                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-emerald-300"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/[0.12] px-2.5 py-1 text-emerald-200 hover:bg-emerald-400/20 transition-colors"
                       >
-                        <Check className="h-3 w-3" />
+                        <Check className="h-3 w-3" strokeWidth={1.75} />
                         <span>Chấp nhận</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onRespondSuggestion(sug.id, 'dismissed')}
-                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-400"
+                        className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-slate-300"
                       >
-                        <X className="h-3 w-3" />
+                        <X className="h-3 w-3" strokeWidth={1.5} />
                         <span>Bỏ qua</span>
                       </button>
                     </div>
@@ -478,20 +474,22 @@ export function CategoriesView({
       </div>
 
       {/* Quản lý Thẻ (Tags) */}
-      <section className="rounded-lg border border-slate-800/90 bg-[#111827] p-5 space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div className="flex items-center gap-2">
-            <Tag className="h-4 w-4 text-sky-400" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-white">Danh bạ Thẻ ({allTags.length})</h2>
+      <section className="lux-glass rounded-2xl p-6 lg:p-8 space-y-4">
+        <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <Tag className="h-4 w-4 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+            <h2 className="font-display text-xl lg:text-2xl font-medium text-amber-50 tabular-nums">
+              Danh bạ Thẻ ({allTags.length})
+            </h2>
           </div>
-          <span className="text-xs text-slate-400">Đổi tên hoặc xóa thẻ đồng loạt trên toàn kho</span>
+          <span className="text-xs text-slate-400">Đổi tên hoặc xóa đồng loạt</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 text-xs">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 text-xs">
           {allTags.slice(0, 32).map(([tag, count]) => (
             <div
               key={tag}
-              className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/70 px-3 py-2"
+              className="flex items-center justify-between gap-2 border-b border-amber-200/[0.05] py-2.5"
             >
               {tagRenameTarget === tag ? (
                 <div className="flex flex-1 items-center gap-1.5">
@@ -499,7 +497,7 @@ export function CategoriesView({
                     type="text"
                     value={tagNextValue}
                     onChange={(e) => setTagNextValue(e.target.value)}
-                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-white"
+                    className="lux-input w-full rounded-lg px-2 py-0.5 text-white"
                   />
                   <button
                     type="button"
@@ -507,7 +505,7 @@ export function CategoriesView({
                       await onManageTag('rename', tag, tagNextValue);
                       setTagRenameTarget(null);
                     }}
-                    className="text-emerald-400"
+                    className="text-emerald-300 hover:text-emerald-200"
                   >
                     Lưu
                   </button>
@@ -516,7 +514,7 @@ export function CategoriesView({
                 <>
                   <span className="truncate font-medium text-slate-200">{tag}</span>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    <span className="text-[11px] text-slate-500 tabular-nums">
                       {count}
                     </span>
                     <button
@@ -526,17 +524,17 @@ export function CategoriesView({
                         setTagRenameTarget(tag);
                         setTagNextValue(tag);
                       }}
-                      className="text-slate-500 hover:text-white"
+                      className="text-slate-500 hover:text-amber-200 transition-colors"
                     >
-                      <Edit2 className="h-3 w-3" />
+                      <Edit2 className="h-3 w-3" strokeWidth={1.5} />
                     </button>
                     <button
                       type="button"
                       aria-label={`Xóa thẻ ${tag}`}
                       onClick={() => onManageTag('delete', tag)}
-                      className="text-slate-500 hover:text-rose-400"
+                      className="text-slate-500 hover:text-rose-400 transition-colors"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3 w-3" strokeWidth={1.5} />
                     </button>
                   </div>
                 </>

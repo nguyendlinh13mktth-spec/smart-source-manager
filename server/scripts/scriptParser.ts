@@ -1,4 +1,5 @@
 import type { ScriptSceneRow, VideoScriptProject } from '../../src/types/media.ts';
+import { getSimulatedSheetCsvByFileId } from '../data/simulatedScripts.ts';
 
 function normalizeHeader(cell: string): string {
   return cell
@@ -34,6 +35,11 @@ export async function fetchGoogleSheetCsvFromUrl(rawUrl: string): Promise<string
     throw new Error(
       'Link chưa đúng định dạng Google Sheets hoặc Google Drive. Hãy dán link dạng https://docs.google.com/spreadsheets/d/... hoặc https://drive.google.com/file/d/...',
     );
+  }
+
+  const simulatedCsv = getSimulatedSheetCsvByFileId(target.fileId);
+  if (simulatedCsv !== null) {
+    return simulatedCsv;
   }
 
   const exportUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
@@ -264,51 +270,117 @@ export function parseScriptBlocksFromGrid(params: {
     }
 
     const m = hdr.mapping;
-    const scenes: ScriptSceneRow[] = [];
+    const baseTitle = title;
+    const baseStatus = approvalStatus;
 
-    for (let r = startDataIdx; r < endDataIdx; r++) {
-      const row = grid[r] ?? [];
-      const get = (idx?: number) => (idx !== undefined ? (row[idx] ?? '').trim() : '');
+    let currentTitle = baseTitle;
+    let currentStatus = baseStatus;
+    let currentScenes: ScriptSceneRow[] = [];
+    let subBlockIndex = 0;
+    let lastNumericScene = 0;
 
-      const location = get(m.location);
-      const sceneNumber = get(m.sceneNumber) || String(scenes.length + 1);
-      const character = get(m.character);
-      const dialogue = get(m.dialogue);
-      const visualShot = get(m.visualShot);
-      const hookText = get(m.hookText);
-      const timeRange = get(m.timeRange);
-      const refCode = get(m.refCode);
-
-      if (!dialogue && !visualShot && !location && !hookText) {
-        continue;
-      }
-
-      scenes.push({
-        id: `sc_${Date.now()}_${blockIdx}_${scenes.length + 1}_${Math.random().toString(36).slice(2, 5)}`,
-        sceneNumber,
-        location: location || 'Chưa rõ bối cảnh',
-        character: character || 'Chưa rõ',
-        dialogue,
-        visualShot: visualShot || dialogue,
-        hookText,
-        timeRange: timeRange || '—',
-        durationTargetSec: parseDurationTargetSec(timeRange),
-        refCode,
-      });
-    }
-
-    if (scenes.length > 0) {
+    const flushCurrentSubScript = () => {
+      if (currentScenes.length === 0) return;
       projects.push({
-        id: `script_${Date.now()}_${blockIdx}_${Math.random().toString(36).slice(2, 6)}`,
-        title,
-        approvalStatus,
+        id: `script_${Date.now()}_${blockIdx}_${subBlockIndex}_${Math.random().toString(36).slice(2, 6)}`,
+        title: currentTitle,
+        approvalStatus: currentStatus,
         sourceType,
         sourceUrl,
         createdAt: now,
         updatedAt: now,
-        scenes,
+        scenes: currentScenes,
+      });
+      subBlockIndex += 1;
+      currentScenes = [];
+      lastNumericScene = 0;
+    };
+
+    for (let r = startDataIdx; r < endDataIdx; r++) {
+      const row = grid[r] ?? [];
+      const nonEmptyCells = row.map((c) => c.trim()).filter(Boolean);
+      if (nonEmptyCells.length === 0) continue;
+
+      const get = (idx?: number) => (idx !== undefined ? (row[idx] ?? '').trim() : '');
+
+      const rawLocation = get(m.location);
+      const rawSceneNumber = get(m.sceneNumber);
+      const rawCharacter = get(m.character);
+      const rawDialogue = get(m.dialogue);
+      const rawVisualShot = get(m.visualShot);
+      const rawHookText = get(m.hookText);
+      const rawTimeRange = get(m.timeRange);
+      const rawRefCode = get(m.refCode);
+
+      // Nhận diện dòng tiêu đề phân tách kịch bản mới nằm dưới cùng 1 dòng header (ví dụ: "CLIP 02 – ...", "Kịch bản 2", "ĐÃ DUYỆT")
+      const looksLikeStatusOrBanner = nonEmptyCells.some((c) =>
+        /^(clip|kich ban|kịch bản|video|bai|content|phan|tap)\b|da duyet|cho duyet|approved|pending/i.test(
+          normalizeHeader(c),
+        ),
+      );
+      const hasTimeDigits = /\d/.test(rawTimeRange);
+      const parsedSceneInt = /^\d+$/.test(rawSceneNumber) ? Number(rawSceneNumber) : null;
+      const isSparseNonSceneRow =
+        nonEmptyCells.length <= 3 &&
+        !hasTimeDigits &&
+        parsedSceneInt === null &&
+        (!rawDialogue || !rawVisualShot);
+
+      if (currentScenes.length > 0 && isSparseNonSceneRow && (looksLikeStatusOrBanner || nonEmptyCells.length <= 2)) {
+        flushCurrentSubScript();
+
+        let nextTitle = `${baseTitle} – Kịch bản ${subBlockIndex + 1}`;
+        let nextStatus = baseStatus;
+        const statusCell = nonEmptyCells.find((c) =>
+          /da duyet|cho duyet|approved|pending|draft|nhap/i.test(normalizeHeader(c)),
+        );
+        if (statusCell) nextStatus = statusCell;
+        const titleCell = nonEmptyCells.find((c) => c !== statusCell && c.length > 3);
+        if (titleCell) nextTitle = titleCell.replace(/\s*\n+\s*/g, ' – ').trim();
+
+        currentTitle = nextTitle;
+        currentStatus = nextStatus;
+        continue;
+      }
+
+      if (!rawDialogue && !rawVisualShot && !rawLocation && !rawHookText) {
+        continue;
+      }
+
+      // Nếu người dùng gộp nhiều kịch bản liên tiếp chỉ ngăn bằng số Cảnh quay lại "1"
+      if (
+        parsedSceneInt === 1 &&
+        lastNumericScene >= 2 &&
+        currentScenes.length >= 2
+      ) {
+        if (subBlockIndex === 0 && currentTitle === baseTitle) {
+          currentTitle = `${baseTitle} (Phần 1)`;
+        }
+        flushCurrentSubScript();
+        currentTitle = `${baseTitle} (Phần ${subBlockIndex + 1})`;
+        currentStatus = baseStatus;
+      }
+
+      if (parsedSceneInt !== null) {
+        lastNumericScene = parsedSceneInt;
+      }
+
+      const sceneNumber = rawSceneNumber || String(currentScenes.length + 1);
+      currentScenes.push({
+        id: `sc_${Date.now()}_${blockIdx}_${subBlockIndex}_${currentScenes.length + 1}_${Math.random().toString(36).slice(2, 5)}`,
+        sceneNumber,
+        location: rawLocation || 'Chưa rõ bối cảnh',
+        character: rawCharacter || 'Chưa rõ',
+        dialogue: rawDialogue,
+        visualShot: rawVisualShot || rawDialogue,
+        hookText: rawHookText,
+        timeRange: rawTimeRange || '—',
+        durationTargetSec: parseDurationTargetSec(rawTimeRange),
+        refCode: rawRefCode,
       });
     }
+
+    flushCurrentSubScript();
   });
 
   if (projects.length === 0) {

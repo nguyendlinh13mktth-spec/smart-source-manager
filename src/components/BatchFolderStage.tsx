@@ -79,11 +79,16 @@ export function BatchFolderStage({
   const processedCompletedRef = useRef<Set<string>>(new Set());
   const pendingTimersRef = useRef<number[]>([]);
   const batchStartTimeRef = useRef<number>(Date.now());
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const jobsRef = useRef<BatchJobItem[]>(jobs);
+  jobsRef.current = jobs;
+
+  const [smallElapsedSec, setSmallElapsedSec] = useState(0);
   const [activeFlights, setActiveFlights] = useState<FlyingDrop[]>([]);
-  const [caughtByFolder, setCaughtByFolder] = useState<Record<string, CaughtEntry[]>>({});
+  const [smallCaughtByFolder, setSmallCaughtByFolder] = useState<Record<string, CaughtEntry[]>>({});
   const [bouncingFolder, setBouncingFolder] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+
+  const isLargeScale = jobs.length > 40;
 
   const clearAllTimers = () => {
     pendingTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -97,12 +102,12 @@ export function BatchFolderStage({
   }, []);
 
   useEffect(() => {
-    if (!isRunning) return;
+    if (!isRunning || isLargeScale) return;
     const interval = window.setInterval(() => {
-      setElapsedSec(Math.max(0.1, (Date.now() - batchStartTimeRef.current) / 1000));
+      setSmallElapsedSec(Math.max(0.1, (Date.now() - batchStartTimeRef.current) / 1000));
     }, 150);
     return () => window.clearInterval(interval);
-  }, [isRunning]);
+  }, [isRunning, isLargeScale]);
 
   const videoMap = useMemo(() => {
     const m = new Map<string, VideoAsset>();
@@ -110,9 +115,14 @@ export function BatchFolderStage({
     return m;
   }, [videos]);
 
+  const batchRunSignature = useMemo(
+    () => `${jobs.length}:${jobs[0]?.videoId ?? ''}:${jobs[jobs.length - 1]?.videoId ?? ''}`,
+    [jobs],
+  );
+
   const folderList = useMemo(() => {
     const set = new Set<string>();
-    for (const job of jobs) {
+    for (const job of jobsRef.current) {
       for (const f of job.targetFolders) {
         if (f) set.add(f);
       }
@@ -132,12 +142,8 @@ export function BatchFolderStage({
       }
     }
     return Array.from(set);
-  }, [jobs, categories, videoMap]);
+  }, [batchRunSignature, categories, videoMap]);
 
-  const batchRunSignature = useMemo(
-    () => `${jobs.length}:${jobs[0]?.videoId ?? ''}:${jobs[jobs.length - 1]?.videoId ?? ''}`,
-    [jobs],
-  );
   const allQueuedReset = useMemo(
     () =>
       jobs.length > 0 &&
@@ -152,13 +158,13 @@ export function BatchFolderStage({
       clearAllTimers();
       processedCompletedRef.current = new Set();
       batchStartTimeRef.current = Date.now();
-      setElapsedSec(0);
+      setSmallElapsedSec(0);
       setActiveFlights([]);
-      setCaughtByFolder({});
+      setSmallCaughtByFolder({});
       setBouncingFolder(null);
       setSelectedFolder(folderList[0] ?? null);
     }
-  }, [batchRunSignature, allQueuedReset]);
+  }, [batchRunSignature, allQueuedReset, folderList]);
 
   useEffect(() => {
     if (!selectedFolder && folderList.length > 0) {
@@ -166,8 +172,9 @@ export function BatchFolderStage({
     }
   }, [folderList, selectedFolder]);
 
-  // Theo dõi các video vừa chuyển sang 'completed' -> gom theo đợt để không làm nghẽn React ở quy mô 1.000 video
+  // Lô vừa & nhỏ (<= 40 video): hiệu ứng rơi từng phân cảnh vào thư mục
   useEffect(() => {
+    if (isLargeScale) return;
     const stageEl = stageRef.current;
     const centerEl = centerHubRef.current;
     if (!stageEl || !centerEl) return;
@@ -177,14 +184,18 @@ export function BatchFolderStage({
     );
     if (newlyCompleted.length === 0) return;
 
-    const stageRect = stageEl.getBoundingClientRect();
-    const centerRect = centerEl.getBoundingClientRect();
-    const startX = centerRect.left - stageRect.left + centerRect.width / 2 - 64;
-    const startY = centerRect.top - stageRect.top + centerRect.height / 2 - 24;
-
-    const isLargeScale = jobs.length > 40;
     const newDrops: FlyingDrop[] = [];
-    const groupedAdditions: Array<{ folderName: string; entry: CaughtEntry }> = [];
+    const groupedMap = new Map<string, CaughtEntry[]>();
+
+    let startX = 0;
+    let startY = 0;
+    let stageRect: DOMRect | null = null;
+    if (!prefersReducedMotion) {
+      stageRect = stageEl.getBoundingClientRect();
+      const centerRect = centerEl.getBoundingClientRect();
+      startX = centerRect.left - stageRect.left + centerRect.width / 2 - 64;
+      startY = centerRect.top - stageRect.top + centerRect.height / 2 - 24;
+    }
 
     newlyCompleted.forEach((job, jobOffset) => {
       processedCompletedRef.current.add(job.videoId);
@@ -219,46 +230,22 @@ export function BatchFolderStage({
         });
       }
 
-      if (prefersReducedMotion || isLargeScale) {
-        // Ở lô lớn (hàng trăm - 1.000 video): cập nhật ngay toàn bộ phân cảnh vào state trong 1 nhịp + phóng thẻ đại diện mượt mà
+      if (prefersReducedMotion) {
         for (const item of entries) {
-          groupedAdditions.push({ folderName: item.folderName, entry: item.entry });
-        }
-        if (!prefersReducedMotion && jobOffset < 4) {
-          const rep = entries[0];
-          const targetEl = folderRefs.current[rep.folderName];
-          let endX = startX;
-          let endY = startY + 180;
-          if (targetEl) {
-            const rect = targetEl.getBoundingClientRect();
-            endX = rect.left - stageRect.left + rect.width / 2 - 64;
-            endY = rect.top - stageRect.top + 14;
-          }
-          const dropKey = `${vid.id}-rep-${Date.now()}-${jobOffset}`;
-          newDrops.push({
-            key: dropKey,
-            title: rep.entry.label,
-            thumbnailUrl: rep.entry.thumbnailUrl,
-            timecode: rep.timecode,
-            folderName: rep.folderName,
-            startX,
-            startY,
-            endX,
-            endY,
-            delay: jobOffset * 0.03,
-          });
+          const arr = groupedMap.get(item.folderName);
+          if (arr) arr.push(item.entry);
+          else groupedMap.set(item.folderName, [item.entry]);
         }
         return;
       }
 
-      // Lô vừa & nhỏ (<= 40 video): hiệu ứng rơi từng phân cảnh nhanh, dứt khoát
       const batchGrouped: Record<string, CaughtEntry[]> = {};
       const firstFolder = entries[0]?.folderName;
       entries.forEach((item, segIdx) => {
         if (!batchGrouped[item.folderName]) batchGrouped[item.folderName] = [];
         batchGrouped[item.folderName].push(item.entry);
 
-        if (segIdx < 3 && newDrops.length < MAX_ACTIVE_FLIGHTS) {
+        if (segIdx < 3 && newDrops.length < MAX_ACTIVE_FLIGHTS && stageRect) {
           const targetEl = folderRefs.current[item.folderName];
           let endX = startX;
           let endY = startY + 180;
@@ -285,10 +272,10 @@ export function BatchFolderStage({
       const landMs = Math.round((Math.min(jobOffset, 3) * 0.04 + 0.36) * 1000);
       const landTimer = window.setTimeout(() => {
         if (firstFolder) setBouncingFolder(firstFolder);
-        setCaughtByFolder((prev) => {
+        setSmallCaughtByFolder((prev) => {
           const next = { ...prev };
           for (const [folder, list] of Object.entries(batchGrouped)) {
-            next[folder] = [...(next[folder] ?? []), ...list];
+            next[folder] = prev[folder] ? [...prev[folder], ...list] : list;
           }
           return next;
         });
@@ -301,22 +288,14 @@ export function BatchFolderStage({
       pendingTimersRef.current.push(settleBounceTimer);
     });
 
-    if (groupedAdditions.length > 0) {
-      setCaughtByFolder((prev) => {
+    if (groupedMap.size > 0) {
+      setSmallCaughtByFolder((prev) => {
         const next = { ...prev };
-        for (const item of groupedAdditions) {
-          if (!next[item.folderName]) {
-            next[item.folderName] = [item.entry];
-          } else {
-            next[item.folderName] = [...next[item.folderName], item.entry];
-          }
+        for (const [folder, additions] of groupedMap.entries()) {
+          next[folder] = prev[folder] ? [...prev[folder], ...additions] : additions;
         }
         return next;
       });
-      const lastFolder = groupedAdditions[groupedAdditions.length - 1]?.folderName;
-      if (lastFolder) {
-        setBouncingFolder(lastFolder);
-      }
     }
 
     if (newDrops.length > 0) {
@@ -328,8 +307,51 @@ export function BatchFolderStage({
       pendingTimersRef.current.push(clearFlightTimer);
     }
 
-    setElapsedSec(Math.max(0.1, (Date.now() - batchStartTimeRef.current) / 1000));
-  }, [jobs, videoMap, prefersReducedMotion]);
+    setSmallElapsedSec(Math.max(0.1, (Date.now() - batchStartTimeRef.current) / 1000));
+  }, [jobs, videoMap, prefersReducedMotion, isLargeScale]);
+
+  // Lô lớn (> 40 video): tính trực tiếp trong 1 lần render để không gây double-render mỗi nhịp
+  const largeScaleDerived = useMemo(() => {
+    if (!isLargeScale) return null;
+    const byFolder: Record<string, CaughtEntry[]> = {};
+    let totalClips = 0;
+
+    for (const job of jobs) {
+      if (job.status !== 'completed') continue;
+      const vid = videoMap.get(job.videoId);
+      if (!vid) continue;
+      if (vid.segments.length > 0) {
+        for (const seg of vid.segments) {
+          const folder = seg.category || vid.videoAnalysis?.mainCategory || 'Chưa phân loại';
+          if (!byFolder[folder]) byFolder[folder] = [];
+          byFolder[folder].push({
+            videoId: vid.id,
+            videoFilename: vid.filename,
+            segment: seg,
+            thumbnailUrl: seg.thumbnailUrl || vid.thumbnailUrl,
+            label: seg.title,
+          });
+          totalClips += 1;
+        }
+      } else {
+        const folder = vid.videoAnalysis?.mainCategory || 'Chưa phân loại';
+        if (!byFolder[folder]) byFolder[folder] = [];
+        byFolder[folder].push({
+          videoId: vid.id,
+          videoFilename: vid.filename,
+          thumbnailUrl: vid.thumbnailUrl,
+          label: vid.filename,
+        });
+        totalClips += 1;
+      }
+    }
+
+    const elapsed = Math.max(0.1, (Date.now() - batchStartTimeRef.current) / 1000);
+    return { byFolder, totalClips, elapsed };
+  }, [isLargeScale, jobs, videoMap]);
+
+  const caughtByFolder = largeScaleDerived ? largeScaleDerived.byFolder : smallCaughtByFolder;
+  const elapsedSec = largeScaleDerived ? largeScaleDerived.elapsed : smallElapsedSec;
 
   const { completedCount, failedCount, activeJobs, queuedRemaining, queueSample } = useMemo(() => {
     let done = 0;
@@ -337,6 +359,7 @@ export function BatchFolderStage({
     let queued = 0;
     const active: BatchJobItem[] = [];
     const recentDone: BatchJobItem[] = [];
+    const queuedList: BatchJobItem[] = [];
 
     for (const j of jobs) {
       if (j.status === 'completed') {
@@ -349,17 +372,21 @@ export function BatchFolderStage({
         active.push(j);
       } else if (j.status === 'queued') {
         queued += 1;
+        if (queuedList.length < 25) queuedList.push(j);
       }
     }
 
-    const displayList =
-      jobs.length <= MAX_QUEUE_ROWS_RENDERED
-        ? jobs
-        : [
-            ...active.slice(0, 20),
-            ...recentDone.slice(-25).reverse(),
-            ...jobs.filter((j) => j.status === 'queued').slice(0, 15),
-          ];
+    let displayList: BatchJobItem[];
+    if (jobs.length <= MAX_QUEUE_ROWS_RENDERED) {
+      displayList = jobs;
+    } else {
+      // Giữ cố định tối đa 25 dòng để bảng hàng đợi không giật nhảy chiều cao giữa các nhịp
+      const pickedActive = active.slice(0, 8);
+      const remainingSlots = 25 - pickedActive.length;
+      const pickedDone = recentDone.slice(-remainingSlots).reverse();
+      const padCount = Math.max(0, 25 - pickedActive.length - pickedDone.length);
+      displayList = [...pickedActive, ...pickedDone, ...queuedList.slice(0, padCount)];
+    }
 
     return {
       completedCount: done,
@@ -378,24 +405,27 @@ export function BatchFolderStage({
 
   const activeFolderEntries = selectedFolder ? caughtByFolder[selectedFolder] ?? [] : [];
   const totalDroppedClips = useMemo(
-    () => Object.values(caughtByFolder).reduce((sum, arr) => sum + arr.length, 0),
-    [caughtByFolder],
+    () =>
+      largeScaleDerived
+        ? largeScaleDerived.totalClips
+        : Object.values(caughtByFolder).reduce((sum, arr) => sum + arr.length, 0),
+    [largeScaleDerived, caughtByFolder],
   );
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040614]/85 p-3 sm:p-5 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label="Xử lý và chia thư mục hàng loạt"
     >
-      <div className="relative flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#0D131F] shadow-2xl">
+      <div className="lux-modal relative flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Layers className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/[0.08] px-6 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <Layers className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
             <div className="min-w-0">
-              <h2 className="truncate text-sm font-semibold text-white">
+              <h2 className="truncate font-display text-xl font-medium text-amber-50 tabular-nums">
                 Trình Xử lý &amp; Chia Thư mục Hàng loạt ({jobs.length.toLocaleString('vi-VN')} video)
               </h2>
               <p className="text-xs text-slate-400 tabular-nums">
@@ -411,9 +441,9 @@ export function BatchFolderStage({
               <button
                 type="button"
                 onClick={onCancelBatch}
-                className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/35 bg-rose-400/[0.12] px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-400/20 transition-colors"
               >
-                <Square className="h-3 w-3" aria-hidden="true" />
+                <Square className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                 <span>Dừng hàng đợi</span>
               </button>
             ) : (
@@ -423,15 +453,15 @@ export function BatchFolderStage({
                   clearAllTimers();
                   processedCompletedRef.current = new Set();
                   batchStartTimeRef.current = Date.now();
-                  setElapsedSec(0);
+                  setSmallElapsedSec(0);
                   setActiveFlights([]);
-                  setCaughtByFolder({});
+                  setSmallCaughtByFolder({});
                   setBouncingFolder(null);
                   onReplayVisualBatch();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-white"
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
               >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Chạy lại hiệu ứng lô</span>
               </button>
             )}
@@ -439,48 +469,69 @@ export function BatchFolderStage({
               type="button"
               aria-label="Đóng"
               onClick={onClose}
-              className="rounded-md border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white"
+              className="lux-btn-ghost rounded-lg p-1.5 text-slate-400 hover:text-white"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </div>
         </div>
 
         {/* Nội dung chính */}
-        <div ref={stageRef} className="relative flex-1 overflow-y-auto p-5 space-y-5">
+        <div ref={stageRef} className="relative flex-1 overflow-y-auto p-6 space-y-6">
           {/* 1. Trung tâm Xử lý Lô */}
           <div className="flex flex-col items-center">
             <div
               ref={centerHubRef}
-              className="w-full max-w-3xl rounded-lg border border-sky-500/40 bg-[#111827] p-4 space-y-3"
+              className="lux-glass w-full max-w-3xl rounded-2xl border-amber-300/30 p-5 space-y-3.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-                  <Zap className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1.5 font-medium text-amber-50">
+                  <Zap className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
                   {isRunning
                     ? `Đang xử lý song song ${activeJobs.length} luồng (tối ưu lô lớn)...`
                     : `Đã hoàn tất toàn bộ ${jobs.length.toLocaleString('vi-VN')} video trong ${elapsedSec.toFixed(1)}s`}
                 </span>
-                <span className="font-mono font-semibold text-sky-400 tabular-nums">
+                <span className="font-semibold text-amber-200 tabular-nums">
                   {progressPct}% ({completedCount.toLocaleString('vi-VN')}/{jobs.length.toLocaleString('vi-VN')})
                 </span>
               </div>
 
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-amber-200/[0.12]">
                 <div
-                  className="h-full rounded-full bg-sky-500 transition-all duration-150"
-                  style={{ width: `${progressPct}%` }}
+                  className="h-full w-full origin-left rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-300 shadow-[0_0_12px_rgba(251,191,36,0.6)] transition-transform duration-100 ease-linear"
+                  style={{ transform: `scaleX(${progressPct / 100})` }}
                 />
               </div>
 
-              {activeJobs.length > 0 ? (
+              {isLargeScale ? (
+                <div className="flex h-9 items-center justify-between gap-3 border-t border-amber-200/[0.06] pt-2 text-xs">
+                  {activeJobs.length > 0 ? (
+                    <>
+                      <div className="flex min-w-0 items-center gap-2 text-amber-200">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+                        <span className="truncate">
+                          Đang phân tích: {activeJobs.slice(0, 2).map((j) => j.filename).join(', ')}
+                          {activeJobs.length > 2 ? ` (+${activeJobs.length - 2})` : ''}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
+                        {activeJobs.length} video/nhịp
+                      </span>
+                    </>
+                  ) : (
+                    <span className="w-full text-center text-slate-400">
+                      Các phân cảnh đã được tách và phân bổ tức thì vào đúng từng thư mục bên dưới.
+                    </span>
+                  )}
+                </div>
+              ) : activeJobs.length > 0 ? (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   {activeJobs.slice(0, 6).map((job) => (
                     <div
                       key={job.videoId}
-                      className="flex items-center gap-2 rounded border border-sky-500/30 bg-slate-950/80 p-1.5"
+                      className="lux-glass-subtle flex items-center gap-2 rounded-lg border-amber-300/25 p-1.5"
                     >
-                      <div className="h-8 w-12 shrink-0 overflow-hidden rounded bg-slate-900">
+                      <div className="h-8 w-12 shrink-0 overflow-hidden rounded bg-[#05060E]">
                         {job.thumbnailUrl && (
                           <img
                             src={job.thumbnailUrl}
@@ -494,7 +545,7 @@ export function BatchFolderStage({
                         <div className="truncate text-[11px] font-medium text-slate-100">
                           {job.filename}
                         </div>
-                        <div className="flex items-center gap-1 text-[10px] text-sky-400">
+                        <div className="flex items-center gap-1 text-[10px] text-amber-300">
                           <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
                           <span>
                             {job.status === 'extracting' ? 'Lấy khung hình...' : 'Gemini AI...'}
@@ -540,9 +591,9 @@ export function BatchFolderStage({
                     ease: [0.16, 1, 0.3, 1],
                   }}
                   style={{ position: 'absolute', top: 0, left: 0 }}
-                  className="pointer-events-none z-30 w-32 overflow-hidden rounded border border-sky-400 bg-[#161E2E] p-1 shadow-xl"
+                  className="lux-modal pointer-events-none z-30 w-32 overflow-hidden rounded-lg border-amber-300/60 p-1 shadow-xl"
                 >
-                  <div className="aspect-video w-full overflow-hidden rounded bg-slate-900">
+                  <div className="aspect-video w-full overflow-hidden rounded bg-[#05060E]">
                     {f.thumbnailUrl && (
                       <img
                         src={f.thumbnailUrl}
@@ -552,7 +603,7 @@ export function BatchFolderStage({
                       />
                     )}
                   </div>
-                  <div className="mt-0.5 truncate text-[10px] font-mono text-sky-300">
+                  <div className="mt-0.5 truncate text-[10px] text-amber-200 tabular-nums">
                     {f.timecode}
                   </div>
                 </motion.div>
@@ -561,32 +612,26 @@ export function BatchFolderStage({
           </AnimatePresence>
 
           {/* 2. Lưới các Thư mục đích */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4">
             {folderList.map((folderName) => {
               const caught = caughtByFolder[folderName] ?? [];
               const isCatching = bouncingFolder === folderName;
               const isSelected = selectedFolder === folderName;
 
               return (
-                <motion.button
+                <button
                   key={folderName}
                   ref={(el) => {
                     folderRefs.current[folderName] = el;
                   }}
                   type="button"
                   onClick={() => setSelectedFolder(folderName)}
-                  animate={
-                    isCatching
-                      ? { scale: [1, 1.04, 0.98, 1], y: [0, 3, -1, 0] }
-                      : { scale: 1, y: 0 }
-                  }
-                  transition={{ duration: 0.22 }}
-                  className={`flex flex-col rounded-lg border p-3 text-left transition-colors ${
+                  className={`flex flex-col rounded-xl border p-3.5 text-left transition-all duration-150 ${
                     isSelected
-                      ? 'border-sky-400 bg-sky-500/10'
+                      ? 'border-amber-300/60 bg-amber-300/[0.1] shadow-[0_0_20px_rgba(245,158,11,0.12)]'
                       : isCatching
-                        ? 'border-emerald-400/80 bg-emerald-500/10'
-                        : 'border-slate-800 bg-[#111827] hover:border-slate-700'
+                        ? 'border-emerald-400/60 bg-emerald-400/[0.1]'
+                        : 'lux-glass-subtle hover:border-amber-200/25'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -594,31 +639,32 @@ export function BatchFolderStage({
                       {caught.length > 0 || isCatching ? (
                         <FolderOpen
                           className={`h-4 w-4 shrink-0 ${
-                            isCatching ? 'text-emerald-400' : 'text-sky-400'
+                            isCatching ? 'text-emerald-400' : 'text-amber-300'
                           }`}
+                          strokeWidth={1.5}
                         />
                       ) : (
-                        <Folder className="h-4 w-4 shrink-0 text-slate-400" />
+                        <Folder className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.5} />
                       )}
-                      <span className="truncate text-xs font-semibold text-white">
+                      <span className="truncate text-xs font-medium text-amber-50">
                         {folderName}
                       </span>
                     </div>
-                    <span className="font-mono text-xs font-semibold text-sky-400 tabular-nums shrink-0">
+                    <span className="text-xs font-semibold text-amber-200 tabular-nums shrink-0">
                       {caught.length.toLocaleString('vi-VN')}
                     </span>
                   </div>
 
-                  <div className="mt-2.5 flex h-10 items-center gap-1 overflow-hidden rounded border border-slate-800/90 bg-slate-950/70 px-1.5">
+                  <div className="mt-2.5 flex h-10 items-center gap-1.5 overflow-hidden rounded-lg bg-[#05060E]/65 px-1.5">
                     {caught.length === 0 ? (
                       <span className="w-full text-center text-[10px] text-slate-500">
                         Chờ clip rơi vào...
                       </span>
                     ) : (
-                      caught.slice(-4).map((item, i) => (
+                      caught.slice(0, 4).map((item, i) => (
                         <div
                           key={`${item.videoId}-${item.segment?.id ?? i}`}
-                          className="h-7 w-11 shrink-0 overflow-hidden rounded border border-slate-700 bg-slate-900"
+                          className="h-7 w-11 shrink-0 overflow-hidden rounded border border-amber-200/[0.1] bg-[#07091A]"
                         >
                           {item.thumbnailUrl && (
                             <img
@@ -632,17 +678,17 @@ export function BatchFolderStage({
                       ))
                     )}
                   </div>
-                </motion.button>
+                </button>
               );
             })}
           </div>
 
           {/* 3. Hàng đợi Worker & Chi tiết thư mục đang chọn */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 lg:col-span-6 space-y-2.5">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2 text-xs font-semibold text-white">
-                <span>Tiến trình Hàng đợi ({jobs.length.toLocaleString('vi-VN')} video)</span>
-                <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="lux-glass rounded-2xl p-5 lg:col-span-6 space-y-3">
+              <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-2.5 text-xs font-medium text-amber-50">
+                <span className="tabular-nums">Tiến trình Hàng đợi ({jobs.length.toLocaleString('vi-VN')} video)</span>
+                <span className="text-[11px] text-slate-400 tabular-nums">
                   {queuedRemaining > 0 ? `${queuedRemaining.toLocaleString('vi-VN')} chờ lượt · ` : ''}
                   {concurrency} luồng
                 </span>
@@ -652,7 +698,7 @@ export function BatchFolderStage({
                   Đang tối ưu hiển thị {queueSample.length} mục mới nhất/đang chạy trên tổng {jobs.length.toLocaleString('vi-VN')} video để giữ tốc độ 60fps.
                 </div>
               )}
-              <div className="max-h-56 divide-y divide-slate-800/70 overflow-y-auto pr-1">
+              <div className="h-56 divide-y divide-amber-200/[0.06] overflow-y-auto pr-1">
                 {queueSample.map((job) => (
                   <div
                     key={job.videoId}
@@ -670,30 +716,30 @@ export function BatchFolderStage({
                         </div>
                       ) : null}
                     </div>
-                    <div className="shrink-0">
+                    <div className="shrink-0 tabular-nums">
                       {job.status === 'queued' && (
                         <span className="inline-flex items-center gap-1 text-slate-400">
-                          <Clock className="h-3 w-3" /> Chờ lượt
+                          <Clock className="h-3 w-3" strokeWidth={1.5} /> Chờ lượt
                         </span>
                       )}
                       {job.status === 'extracting' && (
-                        <span className="inline-flex items-center gap-1 text-sky-400">
-                          <Loader2 className="h-3 w-3 animate-spin" /> Lấy khung hình
+                        <span className="inline-flex items-center gap-1 text-indigo-300">
+                          {!isLargeScale && <Loader2 className="h-3 w-3 animate-spin" />} Lấy khung hình
                         </span>
                       )}
                       {job.status === 'ai_analyzing' && (
-                        <span className="inline-flex items-center gap-1 text-amber-400">
-                          <Loader2 className="h-3 w-3 animate-spin" /> Gemini AI
+                        <span className="inline-flex items-center gap-1 text-amber-300">
+                          {!isLargeScale && <Loader2 className="h-3 w-3 animate-spin" />} Gemini AI
                         </span>
                       )}
                       {job.status === 'completed' && (
-                        <span className="inline-flex items-center gap-1 text-emerald-400">
-                          <CheckCircle2 className="h-3 w-3" /> {job.segmentsCount} cảnh
+                        <span className="inline-flex items-center gap-1 text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" strokeWidth={1.5} /> {job.segmentsCount} cảnh
                         </span>
                       )}
                       {job.status === 'failed' && (
                         <span className="inline-flex items-center gap-1 text-rose-400">
-                          <AlertCircle className="h-3 w-3" /> Lỗi
+                          <AlertCircle className="h-3 w-3" strokeWidth={1.5} /> Lỗi
                         </span>
                       )}
                       {job.status === 'cancelled' && (
@@ -705,17 +751,17 @@ export function BatchFolderStage({
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 lg:col-span-6 space-y-2.5">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2 text-xs">
-                <span className="font-semibold text-white">
-                  Thư mục: <span className="text-sky-400">{selectedFolder ?? '—'}</span> (
+            <div className="lux-glass rounded-2xl p-5 lg:col-span-6 space-y-3">
+              <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-2.5 text-xs">
+                <span className="font-medium text-amber-50 tabular-nums">
+                  Thư mục: <span className="text-amber-200">{selectedFolder ?? '—'}</span> (
                   {activeFolderEntries.length.toLocaleString('vi-VN')})
                 </span>
                 {selectedFolder && (
                   <button
                     type="button"
                     onClick={() => onFilterByCategory(selectedFolder)}
-                    className="font-medium text-sky-400 hover:text-sky-300"
+                    className="font-medium text-amber-200 hover:text-amber-100 transition-colors"
                   >
                     Lọc trong Kho Video
                   </button>
@@ -728,7 +774,7 @@ export function BatchFolderStage({
                 </div>
               )}
 
-              <div className="max-h-56 divide-y divide-slate-800/70 overflow-y-auto pr-1">
+              <div className="h-56 divide-y divide-amber-200/[0.06] overflow-y-auto pr-1">
                 {activeFolderEntries.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500">
                     Chưa có phân cảnh nào rơi vào thư mục này.
@@ -743,7 +789,7 @@ export function BatchFolderStage({
                         <div className="truncate font-medium text-slate-100">
                           {item.segment ? (
                             <>
-                              <span className="mr-2 font-mono text-sky-400 tabular-nums">
+                              <span className="mr-2 text-amber-200 tabular-nums">
                                 {item.segment.startTimecode}–{item.segment.endTimecode}
                               </span>
                               <span>{item.segment.title}</span>
@@ -759,9 +805,9 @@ export function BatchFolderStage({
                       <button
                         type="button"
                         onClick={() => onOpenVideo(item.videoId, item.segment?.id)}
-                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:text-white shrink-0"
+                        className="lux-btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] shrink-0"
                       >
-                        <Play className="h-3 w-3" />
+                        <Play className="h-3 w-3" strokeWidth={1.5} />
                         <span>Mở</span>
                       </button>
                     </div>

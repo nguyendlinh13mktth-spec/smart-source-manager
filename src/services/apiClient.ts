@@ -1,6 +1,7 @@
 import type {
   AICategorySuggestion,
   ActivityLogEntry,
+  BatchLinkImportItemResult,
   BootstrapResponse,
   CategoryNode,
   EngineSettings,
@@ -222,7 +223,10 @@ export const apiClient = {
     return handleJson<BootstrapResponse>(res);
   },
 
-  async importScriptLink(url: string): Promise<{
+  async importScriptLink(
+    url: string,
+    includeScale = false,
+  ): Promise<{
     scripts: VideoScriptProject[];
     importedIds: string[];
     importedCount: number;
@@ -230,7 +234,7 @@ export const apiClient = {
     const res = await fetch('/api/scripts/import-link', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, includeScale }),
     });
     return handleJson<{
       scripts: VideoScriptProject[];
@@ -239,10 +243,41 @@ export const apiClient = {
     }>(res);
   },
 
+  async importScriptLinks(
+    urls: string[],
+    includeScale = false,
+  ): Promise<{
+    scripts: VideoScriptProject[];
+    importedIds: string[];
+    importedCount: number;
+    results: BatchLinkImportItemResult[];
+  }> {
+    const res = await fetch('/api/scripts/import-links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls, includeScale }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(
+        (data as { error?: string }).error || `Request failed (${res.status})`,
+      ) as Error & { results?: BatchLinkImportItemResult[] };
+      err.results = (data as { results?: BatchLinkImportItemResult[] }).results;
+      throw err;
+    }
+    return data as {
+      scripts: VideoScriptProject[];
+      importedIds: string[];
+      importedCount: number;
+      results: BatchLinkImportItemResult[];
+    };
+  },
+
   async importScriptText(params: {
     rawText: string;
     title?: string;
     sourceType?: 'pasted-table' | 'csv-upload';
+    includeScale?: boolean;
   }): Promise<{
     scripts: VideoScriptProject[];
     importedIds: string[];
@@ -260,12 +295,29 @@ export const apiClient = {
     }>(res);
   },
 
-  async autoMatchScript(scriptId: string): Promise<VideoScriptProject> {
+  async autoMatchScript(scriptId: string, includeScale = false): Promise<VideoScriptProject> {
     const res = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}/auto-match`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeScale }),
     });
     const data = await handleJson<{ script: VideoScriptProject }>(res);
     return data.script;
+  },
+
+  async autoMatchAllScripts(
+    scriptIds?: string[],
+    includeScale = false,
+  ): Promise<{
+    scripts: VideoScriptProject[];
+    matchedScriptCount: number;
+  }> {
+    const res = await fetch('/api/scripts/auto-match-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scriptIds, includeScale }),
+    });
+    return handleJson<{ scripts: VideoScriptProject[]; matchedScriptCount: number }>(res);
   },
 
   async updateScript(
@@ -289,15 +341,45 @@ export const apiClient = {
     return data.scripts;
   },
 
-  async organizeUnusedSources(scriptId: string): Promise<UnusedOrganizationPlan> {
+  async clearAllScripts(): Promise<VideoScriptProject[]> {
+    const res = await fetch('/api/scripts', {
+      method: 'DELETE',
+    });
+    const data = await handleJson<{ scripts: VideoScriptProject[] }>(res);
+    return data.scripts;
+  },
+
+  async organizeUnusedSources(
+    scriptId: string,
+    includeScale = false,
+  ): Promise<UnusedOrganizationPlan> {
     const res = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}/organize-unused`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeScale }),
     });
     const data = await handleJson<{ plan: UnusedOrganizationPlan }>(res);
     return data.plan;
   },
 
-  async applyFolderPlan(buckets: UnusedFolderBucket[]): Promise<{
+  async organizeBatchFolders(params: {
+    scriptIds?: string[];
+    includeMatchedScripts?: boolean;
+    includeScale?: boolean;
+  }): Promise<UnusedOrganizationPlan> {
+    const res = await fetch('/api/scripts/organize-folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await handleJson<{ plan: UnusedOrganizationPlan }>(res);
+    return data.plan;
+  },
+
+  async applyFolderPlan(
+    buckets: UnusedFolderBucket[],
+    includeScale = false,
+  ): Promise<{
     categories: CategoryNode[];
     videos: VideoAsset[];
     updatedCount: number;
@@ -305,12 +387,45 @@ export const apiClient = {
     const res = await fetch('/api/videos/apply-folder-plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ buckets }),
+      body: JSON.stringify({ buckets, includeScale }),
     });
     return handleJson<{
       categories: CategoryNode[];
       videos: VideoAsset[];
       updatedCount: number;
     }>(res);
+  },
+
+  async getCustomFonts(): Promise<import('../utils/customFonts').CustomFontsConfig> {
+    const res = await fetch('/api/fonts');
+    return handleJson<import('../utils/customFonts').CustomFontsConfig>(res);
+  },
+
+  async uploadCustomFont(
+    slot: 'display' | 'body',
+    file: File,
+  ): Promise<import('../utils/customFonts').CustomFontsConfig> {
+    const formData = new FormData();
+    formData.append('font', file);
+    const res = await fetch(`/api/fonts/${slot}`, {
+      method: 'POST',
+      body: formData,
+    });
+    const data = await handleJson<{
+      fonts: import('../utils/customFonts').CustomFontsConfig;
+    }>(res);
+    return data.fonts;
+  },
+
+  async deleteCustomFont(
+    slot: 'display' | 'body',
+  ): Promise<import('../utils/customFonts').CustomFontsConfig> {
+    const res = await fetch(`/api/fonts/${slot}`, {
+      method: 'DELETE',
+    });
+    const data = await handleJson<{
+      fonts: import('../utils/customFonts').CustomFontsConfig;
+    }>(res);
+    return data.fonts;
   },
 };

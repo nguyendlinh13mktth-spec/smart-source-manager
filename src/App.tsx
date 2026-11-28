@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowRight,
   CheckSquare,
-  ChevronRight,
   FileSpreadsheet,
   FolderOpen,
   FolderTree,
@@ -18,10 +16,11 @@ import { BatchFolderStage } from './components/BatchFolderStage';
 import { CategoriesView } from './components/CategoriesView';
 import { ClassificationFolderStage } from './components/ClassificationFolderStage';
 import { DashboardView } from './components/DashboardView';
+import { LanternBackdrop, LanternIcon } from './components/LanternBackdrop';
 import { ReviewQueueView } from './components/ReviewQueueView';
 import { ScriptPlannerView } from './components/ScriptPlannerView';
 import { SettingsView } from './components/SettingsView';
-import { SourceLibraryView } from './components/SourceLibraryView';
+import { SourceLibraryView, type ScriptScopeMode } from './components/SourceLibraryView';
 import { VideoDetailView } from './components/VideoDetailView';
 import { apiClient } from './services/apiClient';
 import {
@@ -40,6 +39,7 @@ import type {
   VideoScriptProject,
 } from './types/media';
 import { computeLibraryStats } from './utils/libraryMetrics';
+import { applyCustomFonts, type CustomFontsConfig } from './utils/customFonts';
 
 type NavSection =
   | 'dashboard'
@@ -55,29 +55,28 @@ const NAV_GROUPS: Array<{
   items: Array<{
     id: Exclude<NavSection, 'analysis'>;
     label: string;
-    hint: string;
     Icon: typeof LayoutDashboard;
   }>;
 }> = [
   {
-    groupLabel: 'Điều phối',
+    groupLabel: 'Tổng quan',
     items: [
-      { id: 'dashboard', label: 'Tổng quan', hint: 'Sơ đồ quy trình & số liệu', Icon: LayoutDashboard },
+      { id: 'dashboard', label: 'Tổng quan', Icon: LayoutDashboard },
     ],
   },
   {
-    groupLabel: 'Quy trình 3 Bước',
+    groupLabel: 'Quy trình',
     items: [
-      { id: 'scripts', label: '01 · Nhận Kịch bản', hint: 'Dán Sheets & xác định cảnh', Icon: FileSpreadsheet },
-      { id: 'library', label: '02 · Lọc Source (AI)', hint: 'Nạp folder & lọc theo kịch bản', Icon: FolderOpen },
-      { id: 'review', label: '03 · Kiểm duyệt', hint: 'Chốt nhãn & xuất dựng', Icon: CheckSquare },
+      { id: 'scripts', label: '01 · Kịch bản', Icon: FileSpreadsheet },
+      { id: 'library', label: '02 · Nguồn & Chia', Icon: FolderOpen },
+      { id: 'review', label: '03 · Chốt & Xuất', Icon: CheckSquare },
     ],
   },
   {
-    groupLabel: 'Cấu hình Kho',
+    groupLabel: 'Kho & Cấu hình',
     items: [
-      { id: 'categories', label: 'Thư mục & Nhãn', hint: 'Cây danh mục & từ khóa', Icon: FolderTree },
-      { id: 'settings', label: 'Cài đặt', hint: 'Tốc độ lô & ổ đĩa', Icon: Settings },
+      { id: 'categories', label: 'Thư mục & Nhãn', Icon: FolderTree },
+      { id: 'settings', label: 'Cài đặt', Icon: Settings },
     ],
   },
 ];
@@ -98,6 +97,7 @@ export default function App() {
   const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null);
   const [settings, setSettings] = useState<EngineSettings | null>(null);
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
+  const [customFonts, setCustomFonts] = useState<CustomFontsConfig>({ display: null, body: null });
 
   const [includeScaleArchive, setIncludeScaleArchive] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -106,6 +106,10 @@ export default function App() {
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | undefined>(undefined);
   const [libraryCategoryPreset, setLibraryCategoryPreset] = useState<string>('all');
+  const [libraryScriptScope, setLibraryScriptScope] = useState<ScriptScopeMode>('all');
+  const [libraryScopeTarget, setLibraryScopeTarget] = useState<'single' | 'all' | undefined>(
+    undefined,
+  );
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
@@ -171,6 +175,18 @@ export default function App() {
   useEffect(() => {
     void loadBootstrap(includeScaleArchive);
   }, [includeScaleArchive, loadBootstrap]);
+
+  useEffect(() => {
+    void apiClient
+      .getCustomFonts()
+      .then((fonts) => {
+        setCustomFonts(fonts);
+        applyCustomFonts(fonts);
+      })
+      .catch(() => {
+        // Bỏ qua nếu server chưa có font tùy chỉnh
+      });
+  }, []);
 
   const stats = useMemo(
     () => computeLibraryStats(videos, categories),
@@ -660,39 +676,75 @@ export default function App() {
     }));
     setBatchJobs(initialJobs);
 
-    // Chế độ lô thích ứng: 12 video chạy xong trong ~0.4s; 1.000 video gom theo wave 25–45 video/nhịp (~1.2s tổng!)
+    // Chế độ lô thích ứng: chia nhịp đều đặn, gộp hoàn tất nhịp trước + chạy nhịp sau trong 1 lần cập nhật state để khung hình mượt tuyệt đối
     const isLargeScale = selected.length > 30;
     const waveSize = isLargeScale
-      ? Math.max(20, Math.ceil(selected.length / 24))
+      ? Math.max(40, Math.ceil(selected.length / 12))
       : Math.max(4, Math.min(12, settings?.batchConcurrency ?? 6));
 
     const runWavePipeline = async () => {
-      for (let start = 0; start < selected.length; start += waveSize) {
-        if (batchCancelRef.current) break;
-        const end = Math.min(selected.length, start + waveSize);
-        const waveIds = new Set(selected.slice(start, end).map((v) => v.id));
+      const total = selected.length;
+      if (isLargeScale) {
+        const waveCount = Math.ceil(total / waveSize);
+        for (let w = 0; w <= waveCount; w += 1) {
+          if (batchCancelRef.current) break;
+          const prevStart = (w - 1) * waveSize;
+          const prevEnd = Math.min(total, w * waveSize);
+          const nextStart = w * waveSize;
+          const nextEnd = Math.min(total, (w + 1) * waveSize);
 
-        setBatchJobs((prev) =>
-          prev
-            ? prev.map((item) =>
-                waveIds.has(item.videoId) ? { ...item, status: 'ai_analyzing' } : item,
-              )
-            : prev,
-        );
+          const prevIds =
+            w > 0 ? new Set(selected.slice(prevStart, prevEnd).map((v) => v.id)) : null;
+          const nextIds =
+            w < waveCount ? new Set(selected.slice(nextStart, nextEnd).map((v) => v.id)) : null;
 
-        await new Promise((r) => setTimeout(r, isLargeScale ? 32 : 110));
-        if (batchCancelRef.current) break;
+          setBatchJobs((prev) =>
+            prev
+              ? prev.map((item) => {
+                  if (prevIds && prevIds.has(item.videoId)) {
+                    return { ...item, status: 'completed' };
+                  }
+                  if (nextIds && nextIds.has(item.videoId)) {
+                    return { ...item, status: 'ai_analyzing' };
+                  }
+                  return item;
+                })
+              : prev,
+          );
 
-        setBatchJobs((prev) =>
-          prev
-            ? prev.map((item) =>
-                waveIds.has(item.videoId) ? { ...item, status: 'completed' } : item,
-              )
-            : prev,
-        );
+          if (w < waveCount) {
+            await new Promise((r) => setTimeout(r, 95));
+          }
+        }
+      } else {
+        for (let start = 0; start < total; start += waveSize) {
+          if (batchCancelRef.current) break;
+          const end = Math.min(total, start + waveSize);
+          const waveIds = new Set(selected.slice(start, end).map((v) => v.id));
 
-        await new Promise((r) => setTimeout(r, isLargeScale ? 18 : 30));
+          setBatchJobs((prev) =>
+            prev
+              ? prev.map((item) =>
+                  waveIds.has(item.videoId) ? { ...item, status: 'ai_analyzing' } : item,
+                )
+              : prev,
+          );
+
+          await new Promise((r) => setTimeout(r, 110));
+          if (batchCancelRef.current) break;
+
+          setBatchJobs((prev) =>
+            prev
+              ? prev.map((item) =>
+                  waveIds.has(item.videoId) ? { ...item, status: 'completed' } : item,
+                )
+              : prev,
+          );
+
+          await new Promise((r) => setTimeout(r, 30));
+        }
       }
+
       if (batchCancelRef.current) {
         setBatchJobs((prev) =>
           prev
@@ -824,13 +876,18 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
-  const handleImportScriptLink = async (url: string) => {
-    const res = await apiClient.importScriptLink(url);
+  const handleImportScriptLinks = async (urls: string[], overrideIncludeScale?: boolean) => {
+    const useScale = overrideIncludeScale ?? includeScaleArchive;
+    const res = await apiClient.importScriptLinks(urls, useScale);
     setScripts(res.scripts);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
     }
     void refreshActivityOnly();
+    return {
+      importedCount: res.importedCount,
+      results: res.results,
+    };
   };
 
   const handleImportScriptText = async (params: {
@@ -838,7 +895,10 @@ export default function App() {
     title?: string;
     sourceType?: 'pasted-table' | 'csv-upload';
   }) => {
-    const res = await apiClient.importScriptText(params);
+    const res = await apiClient.importScriptText({
+      ...params,
+      includeScale: includeScaleArchive,
+    });
     setScripts(res.scripts);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
@@ -847,8 +907,14 @@ export default function App() {
   };
 
   const handleAutoMatchScript = async (scriptId: string) => {
-    const updated = await apiClient.autoMatchScript(scriptId);
+    const updated = await apiClient.autoMatchScript(scriptId, includeScaleArchive);
     setScripts((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  };
+
+  const handleAutoMatchAllScripts = async () => {
+    const res = await apiClient.autoMatchAllScripts(undefined, includeScaleArchive);
+    setScripts(res.scripts);
+    return res.matchedScriptCount;
   };
 
   const handleUpdateScript = async (
@@ -867,6 +933,12 @@ export default function App() {
     );
   };
 
+  const handleClearAllScripts = async () => {
+    const remaining = await apiClient.clearAllScripts();
+    setScripts(remaining);
+    setSelectedScriptId(null);
+  };
+
   const activeNavTitle =
     activeNav === 'analysis'
       ? `Chi tiết Clip${inspectedVideo ? ` · ${inspectedVideo.filename}` : ''}`
@@ -875,62 +947,61 @@ export default function App() {
   const highlightedNav = activeNav === 'analysis' ? returnNav : activeNav;
 
   return (
-    <div className="flex min-h-screen bg-[#0B0F17] text-slate-100">
-      {/* Thanh điều hướng trái (240px) */}
-      <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-800/90 bg-[#0E1420] lg:flex">
-        <div className="flex h-14 items-center border-b border-slate-800/90 px-5">
-          <span className="text-sm font-bold tracking-tight text-white whitespace-nowrap">
-            Smart Source Manager
+    <div className="relative flex min-h-screen bg-[#060813] text-slate-100">
+      <LanternBackdrop />
+
+      {/* Thanh điều hướng trái tinh gọn */}
+      <aside className="relative z-10 hidden w-60 shrink-0 flex-col border-r border-amber-200/[0.08] bg-[#06070D]/80 backdrop-blur-2xl lg:flex">
+        <div className="flex h-16 items-center gap-3 border-b border-amber-200/[0.08] px-6">
+          <LanternIcon className="h-5 w-5 shrink-0" />
+          <span className="font-display text-lg font-semibold tracking-[0.02em] text-amber-50 whitespace-nowrap">
+            Smart Source
           </span>
         </div>
 
-        <nav className="flex-1 space-y-5 p-3" aria-label="Điều hướng chính">
+        <nav className="flex-1 space-y-7 px-3.5 py-6" aria-label="Điều hướng chính">
           {NAV_GROUPS.map((group) => (
-            <div key={group.groupLabel} className="space-y-1">
-              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <div key={group.groupLabel} className="space-y-1.5">
+              <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-slate-500">
                 {group.groupLabel}
               </div>
-              {group.items.map(({ id, label, hint, Icon }) => {
+              {group.items.map(({ id, label, Icon }) => {
                 const active = highlightedNav === id;
                 return (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setActiveNav(id)}
-                    className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left transition-colors ${
+                    className={`relative flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left transition-all duration-200 ${
                       active
-                        ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
-                        : 'text-slate-400 hover:bg-slate-900 hover:text-slate-100 border border-transparent'
+                        ? 'bg-gradient-to-r from-amber-300/[0.14] via-amber-400/[0.05] to-transparent text-amber-50 shadow-[inset_0_1px_0_0_rgba(253,230,138,0.12)]'
+                        : 'text-slate-400 hover:bg-white/[0.035] hover:text-slate-100'
                     }`}
                   >
-                    <span className="flex items-start gap-2.5 min-w-0">
-                      <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0">
-                        <span className="block text-xs font-medium leading-tight whitespace-nowrap">
-                          {label}
-                        </span>
-                        <span
-                          className={`mt-0.5 block truncate text-[10px] leading-tight ${
-                            active ? 'text-sky-300/75' : 'text-slate-500'
-                          }`}
-                        >
-                          {hint}
-                        </span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1/2 h-5 w-[2.5px] -translate-y-1/2 rounded-full bg-gradient-to-b from-amber-200 via-amber-300 to-amber-500 shadow-[0_0_10px_rgba(251,191,36,0.65)]"
+                      />
+                    )}
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${active ? 'text-amber-300' : 'text-slate-500'}`}
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-[13px] font-medium whitespace-nowrap">
+                        {label}
                       </span>
                     </span>
-                    {id === 'library' && stats.pendingAnalysisVideos > 0 && (
-                      <span className="ml-2 shrink-0 font-mono text-[11px] font-semibold text-sky-400 tabular-nums">
-                        {stats.pendingAnalysisVideos}
+                    {id === 'scripts' && scripts.length > 0 && (
+                      <span className="ml-2 shrink-0 text-[11px] font-medium text-amber-200/85 tabular-nums">
+                        {scripts.length}
                       </span>
                     )}
                     {id === 'review' && stats.needsReviewVideos > 0 && (
-                      <span className="ml-2 shrink-0 font-mono text-[11px] font-semibold text-amber-400 tabular-nums">
+                      <span className="ml-2 shrink-0 text-[11px] font-medium text-amber-200/85 tabular-nums">
                         {stats.needsReviewVideos}
-                      </span>
-                    )}
-                    {id === 'scripts' && scripts.length > 0 && (
-                      <span className="ml-2 shrink-0 font-mono text-[11px] font-semibold text-emerald-400 tabular-nums">
-                        {scripts.length}
                       </span>
                     )}
                   </button>
@@ -939,67 +1010,70 @@ export default function App() {
             </div>
           ))}
         </nav>
-
-        <div className="border-t border-slate-800/90 p-4 text-[11px] text-slate-400 space-y-1">
-          <div className="font-medium text-slate-300">
-            {capabilities?.demoMode ? 'Chế độ Demo Trình duyệt' : 'Môi trường Windows Local'}
-          </div>
-          <div className="tabular-nums">
-            {stats.uploadedVideos} tải lên · {stats.sampleVideos} dữ liệu mẫu
-          </div>
-        </div>
       </aside>
 
       {/* Ngăn kéo điều hướng trên thiết bị di động */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-black/70"
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 flex w-64 flex-col border-r border-slate-800 bg-[#0E1420] p-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <span className="text-sm font-bold text-white">Smart Source Manager</span>
+          <aside className="relative z-10 flex w-64 flex-col border-r border-amber-200/[0.08] bg-[#06070D]/95 backdrop-blur-2xl p-5">
+            <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <LanternIcon className="h-5 w-5 shrink-0" />
+                <span className="font-display text-lg font-semibold text-amber-50">Smart Source</span>
+              </div>
               <button
                 type="button"
                 aria-label="Đóng menu"
                 onClick={() => setMobileMenuOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="rounded-lg p-1 text-slate-400 hover:text-white"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
             </div>
-            <nav className="mt-3 space-y-4">
+            <nav className="mt-5 space-y-6">
               {NAV_GROUPS.map((group) => (
-                <div key={group.groupLabel} className="space-y-1">
-                  <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <div key={group.groupLabel} className="space-y-1.5">
+                  <div className="px-3 text-[11px] font-medium text-slate-500">
                     {group.groupLabel}
                   </div>
-                  {group.items.map(({ id, label, Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setActiveNav(id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-xs font-medium ${
-                        highlightedNav === id
-                          ? 'bg-sky-500/15 text-sky-300'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Icon className="h-4 w-4" />
-                        <span>{label}</span>
-                      </span>
-                      {id === 'review' && stats.needsReviewVideos > 0 && (
-                        <span className="font-mono text-[11px] text-amber-400 tabular-nums">
-                          {stats.needsReviewVideos}
+                  {group.items.map(({ id, label, Icon }) => {
+                    const active = highlightedNav === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setActiveNav(id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`relative flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-[13px] font-medium transition-colors ${
+                          active
+                            ? 'bg-gradient-to-r from-amber-300/[0.14] via-amber-400/[0.05] to-transparent text-amber-50'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {active && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1/2 h-5 w-[2.5px] -translate-y-1/2 rounded-full bg-amber-300 shadow-[0_0_10px_rgba(251,191,36,0.65)]"
+                          />
+                        )}
+                        <span className="flex items-center gap-3">
+                          <Icon className="h-4 w-4" strokeWidth={1.5} />
+                          <span>{label}</span>
                         </span>
-                      )}
-                    </button>
-                  ))}
+                        {id === 'scripts' && scripts.length > 0 && (
+                          <span className="text-[11px] text-amber-200 tabular-nums">
+                            {scripts.length}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               ))}
             </nav>
@@ -1008,24 +1082,20 @@ export default function App() {
       )}
 
       {/* Vùng nội dung chính */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between gap-8 border-b border-slate-800/90 bg-[#0E1420]/90 px-5">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="flex h-16 items-center justify-between gap-8 border-b border-amber-200/[0.08] bg-[#06070D]/70 backdrop-blur-xl px-6 lg:px-10">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Mở menu điều hướng"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded p-1.5 text-slate-400 hover:text-white lg:hidden"
+              className="rounded-lg p-1.5 text-slate-400 hover:text-white lg:hidden"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" strokeWidth={1.5} />
             </button>
-            <div className="flex items-center gap-2 text-xs text-slate-400 truncate">
-              <span className="font-medium text-slate-300 whitespace-nowrap">
-                Smart Source Manager
-              </span>
-              <span aria-hidden="true">/</span>
-              <h1 className="font-semibold text-white whitespace-nowrap">{activeNavTitle}</h1>
-            </div>
+            <h1 className="truncate font-display text-xl font-semibold tracking-[0.015em] text-amber-50 whitespace-nowrap">
+              {activeNavTitle}
+            </h1>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -1046,133 +1116,43 @@ export default function App() {
               type="button"
               disabled={isUploading}
               onClick={() => topUploadRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              className="lux-btn-gold inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap shrink-0"
             >
-              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isUploading ? 'Đang tải lên...' : 'Tải Video lên'}</span>
+              <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span>{isUploading ? 'Đang tải...' : 'Tải Video lên'}</span>
             </button>
           </div>
         </header>
 
-        {/* Thanh định hướng Quy trình 3 bước liền mạch (Kịch bản dẫn đường) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B0F17] px-5 py-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveNav('scripts')}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors ${
-                highlightedNav === 'scripts'
-                  ? 'bg-sky-500/15 font-semibold text-sky-300'
-                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-              }`}
-            >
-              <span className="font-mono text-[11px] text-sky-400">01</span>
-              <span>Nhận Kịch bản</span>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                ({scripts.length})
-              </span>
-            </button>
-
-            <ChevronRight className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-
-            <button
-              type="button"
-              onClick={() => setActiveNav('library')}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors ${
-                highlightedNav === 'library'
-                  ? 'bg-sky-500/15 font-semibold text-sky-300'
-                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-              }`}
-            >
-              <span className="font-mono text-[11px] text-emerald-400">02</span>
-              <span>Nạp &amp; Lọc Source (AI)</span>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                ({stats.totalVideos})
-              </span>
-            </button>
-
-            <ChevronRight className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-
-            <button
-              type="button"
-              onClick={() => setActiveNav('review')}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors ${
-                highlightedNav === 'review'
-                  ? 'bg-sky-500/15 font-semibold text-sky-300'
-                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-              }`}
-            >
-              <span className="font-mono text-[11px] text-amber-400">03</span>
-              <span>Kiểm duyệt &amp; Chốt</span>
-              {stats.needsReviewVideos > 0 && (
-                <span className="font-mono text-[11px] text-amber-400 tabular-nums">
-                  ({stats.needsReviewVideos})
-                </span>
-              )}
-            </button>
-          </div>
-
-          {highlightedNav === 'scripts' && (
-            <button
-              type="button"
-              onClick={() => setActiveNav('library')}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-400 hover:text-sky-300"
-            >
-              <span>Bước tiếp: Nạp &amp; Lọc Source</span>
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-          {highlightedNav === 'library' && (
-            <button
-              type="button"
-              onClick={() => setActiveNav('review')}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-400 hover:text-sky-300"
-            >
-              <span>Bước tiếp: Kiểm duyệt kết quả AI</span>
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-          {highlightedNav === 'review' && (
-            <button
-              type="button"
-              onClick={() => setActiveNav('scripts')}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:text-emerald-300"
-            >
-              <span>Về Kịch bản chốt &amp; Xuất CSV</span>
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <main className="flex-1 p-5 lg:p-6">
+        <main className="mx-auto w-full max-w-[1400px] flex-1 p-6 lg:p-10">
           {globalError && (
-            <div className="mb-5 flex items-start justify-between gap-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <div className="mb-6 flex items-start justify-between gap-3 rounded-2xl border border-rose-400/30 bg-rose-950/35 backdrop-blur-xl px-5 py-3.5 text-xs text-rose-100">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" strokeWidth={1.5} aria-hidden="true" />
                 <div>
-                  <div className="font-semibold text-rose-300">Thông báo thao tác</div>
-                  <p className="mt-0.5">{globalError}</p>
+                  <div className="font-semibold text-rose-200">Thông báo thao tác</div>
+                  <p className="mt-0.5 text-rose-100/85">{globalError}</p>
                 </div>
               </div>
               <button
                 type="button"
                 aria-label="Đóng thông báo"
                 onClick={() => setGlobalError(null)}
-                className="text-rose-300 hover:text-white"
+                className="text-rose-200/80 hover:text-white"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
             </div>
           )}
 
           {loading ? (
-            <div className="space-y-4">
-              <div className="h-20 animate-pulse rounded-lg border border-slate-800 bg-[#111827]" />
-              <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-                {Array.from({ length: 5 }).map((_, i) => (
+            <div className="space-y-6">
+              <div className="lux-glass h-24 animate-pulse rounded-2xl" />
+              <div className="grid grid-cols-2 gap-6 lg:grid-cols-4">
+                {Array.from({ length: 4 }).map((_, i) => (
                   <div
                     key={i}
-                    className="h-24 animate-pulse rounded-lg border border-slate-800 bg-[#111827]"
+                    className="lux-glass h-28 animate-pulse rounded-2xl"
                   />
                 ))}
               </div>
@@ -1185,11 +1165,18 @@ export default function App() {
               suggestions={suggestions}
               activity={activity}
               capabilities={capabilities}
-              scriptsCount={scripts.length}
-              matchedScriptScenesCount={scripts.reduce(
-                (sum, sc) => sum + sc.scenes.filter((r) => Boolean(r.matchedVideoId)).length,
-                0,
-              )}
+              scripts={scripts}
+              matchedScriptScenesCount={(() => {
+                const videoIdSet = new Set(videos.map((v) => v.id));
+                return scripts.reduce(
+                  (sum, sc) =>
+                    sum +
+                    sc.scenes.filter(
+                      (r) => Boolean(r.matchedVideoId && videoIdSet.has(r.matchedVideoId)),
+                    ).length,
+                  0,
+                );
+              })()}
               totalScriptScenesCount={scripts.reduce((sum, sc) => sum + sc.scenes.length, 0)}
               includeScaleArchive={includeScaleArchive}
               onToggleScaleArchive={setIncludeScaleArchive}
@@ -1207,15 +1194,24 @@ export default function App() {
                 const batchPool = includeScaleArchive ? withSegs : withSegs.slice(0, 12);
                 handleRunVisualBatch(batchPool.map((v) => v.id));
               }}
-              onNavigateToReview={() => setActiveNav('review')}
-              onNavigateToScripts={() => setActiveNav('scripts')}
+              onNavigateToReview={(scriptId) => {
+                if (scriptId) setSelectedScriptId(scriptId);
+                setActiveNav('review');
+              }}
+              onNavigateToScripts={(scriptId) => {
+                if (scriptId) setSelectedScriptId(scriptId);
+                setActiveNav('scripts');
+              }}
             />
           ) : activeNav === 'library' ? (
             <SourceLibraryView
               videos={videos}
               categories={categories}
+              scripts={scripts}
               activeScript={activeScript}
               initialCategoryFilter={libraryCategoryPreset}
+              initialScriptScope={libraryScriptScope}
+              initialScopeTarget={libraryScopeTarget}
               includeScaleArchive={includeScaleArchive}
               onToggleScaleArchive={setIncludeScaleArchive}
               analyzingVideoIds={analyzingVideoIds}
@@ -1234,11 +1230,26 @@ export default function App() {
                 setSelectedScriptId(scriptId);
                 setActiveNav('scripts');
               }}
+              onAutoMatchInLibrary={async (target, scriptId) => {
+                if (target === 'all' && scripts.length > 1) {
+                  await handleAutoMatchAllScripts();
+                } else if (scriptId) {
+                  await handleAutoMatchScript(scriptId);
+                }
+              }}
+              onOpenScriptsStep={() => setActiveNav('scripts')}
+              onOpenReviewStep={() => setActiveNav('review')}
               onOrganizeUnusedSources={async (scriptId) => {
-                return apiClient.organizeUnusedSources(scriptId);
+                return apiClient.organizeUnusedSources(scriptId, includeScaleArchive);
+              }}
+              onOrganizeBatchFolders={async (params) => {
+                return apiClient.organizeBatchFolders({
+                  ...params,
+                  includeScale: includeScaleArchive,
+                });
               }}
               onApplyFolderPlan={async (buckets) => {
-                const res = await apiClient.applyFolderPlan(buckets);
+                const res = await apiClient.applyFolderPlan(buckets, includeScaleArchive);
                 setCategories(res.categories);
                 setVideos(res.videos);
                 void refreshActivityOnly();
@@ -1270,14 +1281,25 @@ export default function App() {
               scripts={scripts}
               selectedScriptId={selectedScriptId}
               videos={videos}
+              includeScaleArchive={includeScaleArchive}
+              onToggleScaleArchive={setIncludeScaleArchive}
               onSelectScript={setSelectedScriptId}
-              onImportScriptLink={handleImportScriptLink}
+              onImportScriptLinks={handleImportScriptLinks}
               onImportScriptText={handleImportScriptText}
-              onAutoMatchScript={handleAutoMatchScript}
               onUpdateScript={handleUpdateScript}
               onDeleteScript={handleDeleteScript}
+              onClearAllScripts={handleClearAllScripts}
               onOpenVideo={openVideoDetail}
-              onNavigateToLibrary={() => setActiveNav('library')}
+              onNavigateToLibrary={() => {
+                setLibraryScriptScope('all');
+                setLibraryScopeTarget(scripts.length > 1 ? 'all' : 'single');
+                setActiveNav('library');
+              }}
+              onOpenBatchFolderOrganizer={() => {
+                setLibraryScriptScope('all');
+                setLibraryScopeTarget('all');
+                setActiveNav('library');
+              }}
             />
           ) : activeNav === 'categories' ? (
             <CategoriesView
@@ -1309,17 +1331,32 @@ export default function App() {
           ) : activeNav === 'review' ? (
             <ReviewQueueView
               videos={videos}
+              scripts={scripts}
+              selectedScriptId={selectedScriptId}
+              onSelectScript={setSelectedScriptId}
+              onUpdateScript={handleUpdateScript}
               onUpdateStatus={(id, status) =>
                 handleSaveVideoPatch(id, { reviewStatus: status })
               }
               onApproveAllSegments={handleApproveAllSegments}
               onOpenVideo={openVideoDetail}
-              onNavigateToScripts={() => setActiveNav('scripts')}
+              onNavigateToLibrary={() => setActiveNav('library')}
             />
           ) : settings ? (
             <SettingsView
               settings={settings}
               capabilities={capabilities}
+              customFonts={customFonts}
+              onUploadCustomFont={async (slot, file) => {
+                const next = await apiClient.uploadCustomFont(slot, file);
+                setCustomFonts(next);
+                applyCustomFonts(next);
+              }}
+              onDeleteCustomFont={async (slot) => {
+                const next = await apiClient.deleteCustomFont(slot);
+                setCustomFonts(next);
+                applyCustomFonts(next);
+              }}
               onSaveSettings={async (next) => {
                 const saved = await apiClient.saveSettings(next);
                 setSettings(saved);
@@ -1373,7 +1410,7 @@ export default function App() {
             analyzingVideoIds.length > 0
               ? Math.max(1, Math.min(12, settings?.batchConcurrency ?? 6))
               : batchJobs.length > 30
-                ? Math.max(20, Math.ceil(batchJobs.length / 24))
+                ? Math.max(40, Math.ceil(batchJobs.length / 12))
                 : Math.max(4, Math.min(12, settings?.batchConcurrency ?? 6))
           }
           isRunning={isBatchRunning}
