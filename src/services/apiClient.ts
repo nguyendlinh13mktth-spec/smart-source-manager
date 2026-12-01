@@ -6,14 +6,29 @@ import type {
   CategoryNode,
   EngineSettings,
   ReviewStatus,
+  SampledAudioPayload,
   SampledFramePayload,
   SceneSegment,
+  SheetTabInspectionResult,
   UnusedFolderBucket,
   UnusedOrganizationPlan,
   VideoAsset,
   VideoScriptProject,
 } from '../types/media';
 import type { BrowserVideoProbe } from './videoFrameExtractor';
+import {
+  getOrCreateLocalWorkspaceId,
+  type LocalWorkspaceSnapshot,
+} from './localWorkspaceStore';
+
+function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set('x-workspace-id', getOrCreateLocalWorkspaceId());
+  return fetch(input, {
+    ...init,
+    headers,
+  });
+}
 
 async function handleJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
@@ -23,14 +38,35 @@ async function handleJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+export interface LocalAccessCheckResult {
+  accessible: boolean;
+  writable?: boolean;
+  isWindowsHost: boolean;
+  serverPlatform: string;
+  resolvedPath?: string;
+  message?: string;
+  error?: string;
+}
+
 export const apiClient = {
-  async getBootstrap(includeScale = false): Promise<BootstrapResponse> {
-    const res = await fetch(`/api/bootstrap?includeScale=${includeScale ? 'true' : 'false'}`);
+  async getBootstrap(): Promise<BootstrapResponse> {
+    const res = await apiFetch('/api/bootstrap');
+    return handleJson<BootstrapResponse>(res);
+  },
+
+  async restoreWorkspace(
+    snapshot: Omit<LocalWorkspaceSnapshot, 'workspaceId' | 'savedAt'>,
+  ): Promise<BootstrapResponse> {
+    const res = await apiFetch('/api/workspace/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snapshot),
+    });
     return handleJson<BootstrapResponse>(res);
   },
 
   async getActivity(): Promise<ActivityLogEntry[]> {
-    const res = await fetch('/api/activity');
+    const res = await apiFetch('/api/activity');
     const data = await handleJson<{ activity: ActivityLogEntry[] }>(res);
     return data.activity;
   },
@@ -52,7 +88,7 @@ export const apiClient = {
       formData.append('thumbnailDataUrl', probe.thumbnailDataUrl);
     }
 
-    const res = await fetch('/api/videos/upload', {
+    const res = await apiFetch('/api/videos/upload', {
       method: 'POST',
       body: formData,
     });
@@ -75,7 +111,7 @@ export const apiClient = {
       thumbnailDataUrl?: string;
     }>;
   }): Promise<{ videos: VideoAsset[]; newlyAddedCount: number; relinkedCount: number }> {
-    const res = await fetch('/api/videos/link-folder', {
+    const res = await apiFetch('/api/videos/link-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
@@ -91,7 +127,7 @@ export const apiClient = {
     videos: VideoAsset[];
     totalFound: number;
   }> {
-    const res = await fetch('/api/local/scan-directory', {
+    const res = await apiFetch('/api/local/scan-directory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ directoryPath }),
@@ -99,15 +135,25 @@ export const apiClient = {
     return handleJson<{ videos: VideoAsset[]; totalFound: number }>(res);
   },
 
+  async checkLocalAccess(directoryPath: string): Promise<LocalAccessCheckResult> {
+    const res = await apiFetch('/api/local/check-access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directoryPath }),
+    });
+    return handleJson<LocalAccessCheckResult>(res);
+  },
+
   async analyzeVideo(
     videoId: string,
     frames: SampledFramePayload[],
     customInstructions?: string,
+    audioClip?: SampledAudioPayload,
   ): Promise<VideoAsset> {
-    const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/analyze`, {
+    const res = await apiFetch(`/api/videos/${encodeURIComponent(videoId)}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ frames, customInstructions }),
+      body: JSON.stringify({ frames, customInstructions, audioClip }),
     });
     const data = await handleJson<{ video: VideoAsset }>(res);
     return data.video;
@@ -119,7 +165,7 @@ export const apiClient = {
     frames: SampledFramePayload[],
     customInstructions?: string,
   ): Promise<{ video: VideoAsset; segment: SceneSegment }> {
-    const res = await fetch(
+    const res = await apiFetch(
       `/api/videos/${encodeURIComponent(videoId)}/segments/${encodeURIComponent(segmentId)}/analyze`,
       {
         method: 'POST',
@@ -131,7 +177,7 @@ export const apiClient = {
   },
 
   async updateVideo(videoId: string, patch: Partial<VideoAsset>): Promise<VideoAsset> {
-    const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}`, {
+    const res = await apiFetch(`/api/videos/${encodeURIComponent(videoId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -144,7 +190,7 @@ export const apiClient = {
     videoIds: string[],
     reviewStatus: ReviewStatus,
   ): Promise<{ videos: VideoAsset[]; updatedCount: number }> {
-    const res = await fetch('/api/videos/batch-review', {
+    const res = await apiFetch('/api/videos/batch-review', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ videoIds, reviewStatus }),
@@ -153,7 +199,7 @@ export const apiClient = {
   },
 
   async saveCategories(categories: CategoryNode[]): Promise<CategoryNode[]> {
-    const res = await fetch('/api/categories', {
+    const res = await apiFetch('/api/categories', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ categories }),
@@ -166,7 +212,7 @@ export const apiClient = {
     sourceCategoryId: string,
     targetCategoryId: string,
   ): Promise<{ categories: CategoryNode[]; videos: VideoAsset[] }> {
-    const res = await fetch('/api/categories/merge', {
+    const res = await apiFetch('/api/categories/merge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sourceCategoryId, targetCategoryId }),
@@ -179,7 +225,7 @@ export const apiClient = {
     tag: string,
     nextTag?: string,
   ): Promise<VideoAsset[]> {
-    const res = await fetch('/api/tags/manage', {
+    const res = await apiFetch('/api/tags/manage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, tag, nextTag }),
@@ -192,7 +238,7 @@ export const apiClient = {
     suggestions: AICategorySuggestion[];
     addedCount: number;
   }> {
-    const res = await fetch('/api/suggestions/discover', { method: 'POST' });
+    const res = await apiFetch('/api/suggestions/discover', { method: 'POST' });
     return handleJson<{ suggestions: AICategorySuggestion[]; addedCount: number }>(res);
   },
 
@@ -200,7 +246,7 @@ export const apiClient = {
     id: string,
     status: 'accepted' | 'dismissed',
   ): Promise<{ suggestions: AICategorySuggestion[]; categories: CategoryNode[] }> {
-    const res = await fetch(`/api/suggestions/${encodeURIComponent(id)}`, {
+    const res = await apiFetch(`/api/suggestions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status }),
@@ -209,7 +255,7 @@ export const apiClient = {
   },
 
   async saveSettings(settings: EngineSettings): Promise<EngineSettings> {
-    const res = await fetch('/api/settings', {
+    const res = await apiFetch('/api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
@@ -219,7 +265,7 @@ export const apiClient = {
   },
 
   async resetDemoCatalog(): Promise<BootstrapResponse> {
-    const res = await fetch('/api/demo/reset', { method: 'POST' });
+    const res = await apiFetch('/api/demo/reset', { method: 'POST' });
     return handleJson<BootstrapResponse>(res);
   },
 
@@ -231,7 +277,7 @@ export const apiClient = {
     importedIds: string[];
     importedCount: number;
   }> {
-    const res = await fetch('/api/scripts/import-link', {
+    const res = await apiFetch('/api/scripts/import-link', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url, includeScale }),
@@ -243,19 +289,29 @@ export const apiClient = {
     }>(res);
   },
 
+  async inspectSheetTabs(url: string): Promise<SheetTabInspectionResult> {
+    const res = await apiFetch('/api/scripts/inspect-sheet-tabs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    return handleJson<SheetTabInspectionResult>(res);
+  },
+
   async importScriptLinks(
     urls: string[],
     includeScale = false,
+    tabSelections?: Record<string, string[]>,
   ): Promise<{
     scripts: VideoScriptProject[];
     importedIds: string[];
     importedCount: number;
     results: BatchLinkImportItemResult[];
   }> {
-    const res = await fetch('/api/scripts/import-links', {
+    const res = await apiFetch('/api/scripts/import-links', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls, includeScale }),
+      body: JSON.stringify({ urls, includeScale, tabSelections }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -283,7 +339,7 @@ export const apiClient = {
     importedIds: string[];
     importedCount: number;
   }> {
-    const res = await fetch('/api/scripts/import-text', {
+    const res = await apiFetch('/api/scripts/import-text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
@@ -295,11 +351,18 @@ export const apiClient = {
     }>(res);
   },
 
-  async autoMatchScript(scriptId: string, includeScale = false): Promise<VideoScriptProject> {
-    const res = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}/auto-match`, {
+  async autoMatchScript(
+    scriptId: string,
+    options?: {
+      includeScale?: boolean;
+      matchingMode?: 'dialogue_flexible' | 'visual_only';
+      dialogueMatchThreshold?: number;
+    },
+  ): Promise<VideoScriptProject> {
+    const res = await apiFetch(`/api/scripts/${encodeURIComponent(scriptId)}/auto-match`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ includeScale }),
+      body: JSON.stringify(options ?? {}),
     });
     const data = await handleJson<{ script: VideoScriptProject }>(res);
     return data.script;
@@ -307,15 +370,19 @@ export const apiClient = {
 
   async autoMatchAllScripts(
     scriptIds?: string[],
-    includeScale = false,
+    options?: {
+      includeScale?: boolean;
+      matchingMode?: 'dialogue_flexible' | 'visual_only';
+      dialogueMatchThreshold?: number;
+    },
   ): Promise<{
     scripts: VideoScriptProject[];
     matchedScriptCount: number;
   }> {
-    const res = await fetch('/api/scripts/auto-match-all', {
+    const res = await apiFetch('/api/scripts/auto-match-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scriptIds, includeScale }),
+      body: JSON.stringify({ scriptIds, ...(options ?? {}) }),
     });
     return handleJson<{ scripts: VideoScriptProject[]; matchedScriptCount: number }>(res);
   },
@@ -324,7 +391,7 @@ export const apiClient = {
     scriptId: string,
     patch: Partial<VideoScriptProject>,
   ): Promise<VideoScriptProject> {
-    const res = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}`, {
+    const res = await apiFetch(`/api/scripts/${encodeURIComponent(scriptId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -334,7 +401,7 @@ export const apiClient = {
   },
 
   async deleteScript(scriptId: string): Promise<VideoScriptProject[]> {
-    const res = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}`, {
+    const res = await apiFetch(`/api/scripts/${encodeURIComponent(scriptId)}`, {
       method: 'DELETE',
     });
     const data = await handleJson<{ scripts: VideoScriptProject[] }>(res);
@@ -342,7 +409,7 @@ export const apiClient = {
   },
 
   async clearAllScripts(): Promise<VideoScriptProject[]> {
-    const res = await fetch('/api/scripts', {
+    const res = await apiFetch('/api/scripts', {
       method: 'DELETE',
     });
     const data = await handleJson<{ scripts: VideoScriptProject[] }>(res);
@@ -353,7 +420,7 @@ export const apiClient = {
     scriptId: string,
     includeScale = false,
   ): Promise<UnusedOrganizationPlan> {
-    const res = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}/organize-unused`, {
+    const res = await apiFetch(`/api/scripts/${encodeURIComponent(scriptId)}/organize-unused`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ includeScale }),
@@ -367,7 +434,7 @@ export const apiClient = {
     includeMatchedScripts?: boolean;
     includeScale?: boolean;
   }): Promise<UnusedOrganizationPlan> {
-    const res = await fetch('/api/scripts/organize-folders', {
+    const res = await apiFetch('/api/scripts/organize-folders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
@@ -384,7 +451,7 @@ export const apiClient = {
     videos: VideoAsset[];
     updatedCount: number;
   }> {
-    const res = await fetch('/api/videos/apply-folder-plan', {
+    const res = await apiFetch('/api/videos/apply-folder-plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ buckets, includeScale }),
@@ -397,7 +464,7 @@ export const apiClient = {
   },
 
   async getCustomFonts(): Promise<import('../utils/customFonts').CustomFontsConfig> {
-    const res = await fetch('/api/fonts');
+    const res = await apiFetch('/api/fonts');
     return handleJson<import('../utils/customFonts').CustomFontsConfig>(res);
   },
 
@@ -407,7 +474,7 @@ export const apiClient = {
   ): Promise<import('../utils/customFonts').CustomFontsConfig> {
     const formData = new FormData();
     formData.append('font', file);
-    const res = await fetch(`/api/fonts/${slot}`, {
+    const res = await apiFetch(`/api/fonts/${slot}`, {
       method: 'POST',
       body: formData,
     });
@@ -420,7 +487,7 @@ export const apiClient = {
   async deleteCustomFont(
     slot: 'display' | 'body',
   ): Promise<import('../utils/customFonts').CustomFontsConfig> {
-    const res = await fetch(`/api/fonts/${slot}`, {
+    const res = await apiFetch(`/api/fonts/${slot}`, {
       method: 'DELETE',
     });
     const data = await handleJson<{

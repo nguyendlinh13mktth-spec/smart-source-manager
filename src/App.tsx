@@ -3,13 +3,13 @@ import {
   AlertCircle,
   CheckSquare,
   FileSpreadsheet,
+  FolderKey,
   FolderOpen,
   FolderTree,
   LayoutDashboard,
   Menu,
   Settings,
   SlidersHorizontal,
-  Upload,
   X,
 } from 'lucide-react';
 import { BatchFolderStage } from './components/BatchFolderStage';
@@ -17,6 +17,7 @@ import { CategoriesView } from './components/CategoriesView';
 import { ClassificationFolderStage } from './components/ClassificationFolderStage';
 import { DashboardView } from './components/DashboardView';
 import { LanternBackdrop, LanternIcon } from './components/LanternBackdrop';
+import { LocalPermissionModal } from './components/LocalPermissionModal';
 import { ReviewQueueView } from './components/ReviewQueueView';
 import { ScriptPlannerView } from './components/ScriptPlannerView';
 import { SettingsView } from './components/SettingsView';
@@ -24,6 +25,17 @@ import { SourceLibraryView, type ScriptScopeMode } from './components/SourceLibr
 import { VideoDetailView } from './components/VideoDetailView';
 import { apiClient } from './services/apiClient';
 import {
+  clearLocalWorkspaceSnapshot,
+  getOrCreateLocalWorkspaceId,
+  loadLocalWorkspaceSnapshot,
+  saveLocalWorkspaceSnapshot,
+} from './services/localWorkspaceStore';
+import {
+  reauthorizeSavedDirectory,
+  requestDirectoryAccessPrompt,
+} from './services/localAccessService';
+import {
+  extractAudioSampleFromVideo,
   extractFramesFromVideoUrl,
   probeBrowserVideoFile,
 } from './services/videoFrameExtractor';
@@ -84,7 +96,6 @@ const NAV_GROUPS: Array<{
 const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
 export default function App() {
-  const topUploadRef = useRef<HTMLInputElement>(null);
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [returnNav, setReturnNav] = useState<Exclude<NavSection, 'analysis'>>('library');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -99,9 +110,12 @@ export default function App() {
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [customFonts, setCustomFonts] = useState<CustomFontsConfig>({ display: null, body: null });
 
-  const [includeScaleArchive, setIncludeScaleArchive] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [localWorkspaceId] = useState<string>(() => getOrCreateLocalWorkspaceId());
+  const hasHydratedRef = useRef(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [permissionModalOpen, setPermissionModalOpen] = useState(false);
+  const globalFolderFallbackInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | undefined>(undefined);
@@ -110,6 +124,9 @@ export default function App() {
   const [libraryScopeTarget, setLibraryScopeTarget] = useState<'single' | 'all' | undefined>(
     undefined,
   );
+  const [reviewInitialSection, setReviewInitialSection] = useState<
+    'finalize_export' | 'manual_review' | 'review_clips' | undefined
+  >(undefined);
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
@@ -150,10 +167,35 @@ export default function App() {
     }
   }, []);
 
-  const loadBootstrap = useCallback(async (scaleFlag: boolean) => {
+  const loadBootstrap = useCallback(async () => {
     try {
       setGlobalError(null);
-      const data = await apiClient.getBootstrap(scaleFlag);
+      let data = await apiClient.getBootstrap();
+      const serverIsEmpty =
+        data.videos.length === 0 &&
+        (data.scripts?.length ?? 0) === 0 &&
+        data.activity.length === 0;
+
+      if (serverIsEmpty) {
+        const localSnapshot = await loadLocalWorkspaceSnapshot(localWorkspaceId);
+        const hasLocalHistory =
+          localSnapshot &&
+          (localSnapshot.videos.length > 0 ||
+            localSnapshot.scripts.length > 0 ||
+            localSnapshot.activity.length > 0 ||
+            localSnapshot.categories.length !== data.categories.length);
+        if (hasLocalHistory && localSnapshot) {
+          data = await apiClient.restoreWorkspace({
+            videos: localSnapshot.videos,
+            categories: localSnapshot.categories,
+            suggestions: localSnapshot.suggestions,
+            activity: localSnapshot.activity,
+            settings: localSnapshot.settings,
+            scripts: localSnapshot.scripts,
+          });
+        }
+      }
+
       setVideos(data.videos);
       setCategories(data.categories);
       setSuggestions(data.suggestions);
@@ -163,6 +205,7 @@ export default function App() {
       setSettings(data.settings);
       setCapabilities(data.capabilities);
       setSelectedVideoId((prev) => prev ?? data.videos[0]?.id ?? null);
+      hasHydratedRef.current = true;
     } catch (error) {
       setGlobalError(
         error instanceof Error ? error.message : 'Không thể tải dữ liệu Smart Source Manager.',
@@ -170,11 +213,40 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [localWorkspaceId]);
 
   useEffect(() => {
-    void loadBootstrap(includeScaleArchive);
-  }, [includeScaleArchive, loadBootstrap]);
+    void loadBootstrap();
+  }, [loadBootstrap]);
+
+  useEffect(() => {
+    if (loading || !hasHydratedRef.current || !settings) return;
+    const timer = window.setTimeout(() => {
+      void saveLocalWorkspaceSnapshot({
+        workspaceId: localWorkspaceId,
+        videos,
+        categories,
+        suggestions,
+        activity,
+        settings,
+        scripts,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [loading, localWorkspaceId, videos, categories, suggestions, activity, settings, scripts]);
+
+  useEffect(() => {
+    if (!loading && activeNav === 'library' && videos.length === 0) {
+      try {
+        if (!sessionStorage.getItem('ssm_step2_perm_prompted')) {
+          sessionStorage.setItem('ssm_step2_perm_prompted', '1');
+          setPermissionModalOpen(true);
+        }
+      } catch {
+        setPermissionModalOpen(true);
+      }
+    }
+  }, [loading, activeNav, videos.length]);
 
   useEffect(() => {
     void apiClient
@@ -457,6 +529,52 @@ export default function App() {
     }
   };
 
+  const handleRequestBrowserFolderAccess = async () => {
+    setGlobalError(null);
+    const result = await requestDirectoryAccessPrompt();
+    if (result.status === 'granted') {
+      if (result.files.length > 0) {
+        await handleImportFolder(result.files, 'link');
+        setPermissionModalOpen(false);
+      } else {
+        setGlobalError(
+          `Thư mục "${result.folderName ?? ''}" đã được cấp quyền nhưng chưa có tệp video hợp lệ (.mp4, .mov, .avi, .mkv, .webm).`,
+        );
+      }
+      return;
+    }
+    if (result.status === 'fallback_needed') {
+      globalFolderFallbackInputRef.current?.click();
+      return;
+    }
+    if (result.status === 'cancelled' && result.reason) {
+      setGlobalError(result.reason);
+    }
+  };
+
+  const handleReauthorizeFolder = async (handleId: string) => {
+    setGlobalError(null);
+    const result = await reauthorizeSavedDirectory(handleId);
+    if (result.status === 'granted') {
+      if (result.files.length > 0) {
+        await handleImportFolder(result.files, 'link');
+        setPermissionModalOpen(false);
+      } else {
+        setGlobalError(
+          `Thư mục "${result.folderName ?? ''}" đã được cấp lại quyền nhưng không thấy tệp video hợp lệ.`,
+        );
+      }
+      return;
+    }
+    if (result.status === 'fallback_needed') {
+      globalFolderFallbackInputRef.current?.click();
+      return;
+    }
+    if (result.status === 'cancelled' && result.reason) {
+      setGlobalError(result.reason);
+    }
+  };
+
   const analyzeOneWithRetry = async (
     target: VideoAsset,
     customInstructions?: string,
@@ -499,11 +617,25 @@ export default function App() {
     }
 
     onStage?.('ai_analyzing');
+    const audioClip =
+      settings.matchingMode !== 'visual_only'
+        ? await extractAudioSampleFromVideo({
+            localFile: cachedFile,
+            videoUrl: effectiveUrl,
+            maxDurationSec: isBatch ? 60 : 90,
+          })
+        : undefined;
+
     let attempt = 0;
     const maxAttempts = 4;
     while (true) {
       try {
-        const result = await apiClient.analyzeVideo(target.id, frames, customInstructions);
+        const result = await apiClient.analyzeVideo(
+          target.id,
+          frames,
+          customInstructions,
+          audioClip,
+        );
         const preservedUrl = localPreviewUrlsRef.current.get(result.id) ?? result.videoUrl;
         return preservedUrl ? { ...result, videoUrl: preservedUrl } : result;
       } catch (err) {
@@ -822,7 +954,7 @@ export default function App() {
     try {
       setGlobalError(null);
       await apiClient.batchReview(videoIds, status);
-      await loadBootstrap(includeScaleArchive);
+      await loadBootstrap();
     } catch (error) {
       setGlobalError(error instanceof Error ? error.message : 'Thao tác duyệt hàng loạt thất bại.');
     }
@@ -841,7 +973,7 @@ export default function App() {
     try {
       const res = await apiClient.discoverCategories();
       setSuggestions(res.suggestions);
-      await loadBootstrap(includeScaleArchive);
+      await loadBootstrap();
     } catch (error) {
       setGlobalError(
         error instanceof Error ? error.message : 'Khám phá danh mục bằng AI thất bại.',
@@ -876,9 +1008,11 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
-  const handleImportScriptLinks = async (urls: string[], overrideIncludeScale?: boolean) => {
-    const useScale = overrideIncludeScale ?? includeScaleArchive;
-    const res = await apiClient.importScriptLinks(urls, useScale);
+  const handleImportScriptLinks = async (
+    urls: string[],
+    tabSelections?: Record<string, string[]>,
+  ) => {
+    const res = await apiClient.importScriptLinks(urls, false, tabSelections);
     setScripts(res.scripts);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
@@ -895,10 +1029,7 @@ export default function App() {
     title?: string;
     sourceType?: 'pasted-table' | 'csv-upload';
   }) => {
-    const res = await apiClient.importScriptText({
-      ...params,
-      includeScale: includeScaleArchive,
-    });
+    const res = await apiClient.importScriptText(params);
     setScripts(res.scripts);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
@@ -906,15 +1037,41 @@ export default function App() {
     void refreshActivityOnly();
   };
 
-  const handleAutoMatchScript = async (scriptId: string) => {
-    const updated = await apiClient.autoMatchScript(scriptId, includeScaleArchive);
+  const handleAutoMatchScript = async (
+    scriptId: string,
+    overrides?: {
+      matchingMode?: 'dialogue_flexible' | 'visual_only';
+      dialogueMatchThreshold?: number;
+    },
+  ) => {
+    const updated = await apiClient.autoMatchScript(scriptId, {
+      matchingMode: overrides?.matchingMode ?? settings?.matchingMode ?? 'dialogue_flexible',
+      dialogueMatchThreshold:
+        overrides?.dialogueMatchThreshold ?? settings?.dialogueMatchThreshold ?? 0.7,
+    });
     setScripts((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
 
-  const handleAutoMatchAllScripts = async () => {
-    const res = await apiClient.autoMatchAllScripts(undefined, includeScaleArchive);
+  const handleAutoMatchAllScripts = async (overrides?: {
+    matchingMode?: 'dialogue_flexible' | 'visual_only';
+    dialogueMatchThreshold?: number;
+  }) => {
+    const res = await apiClient.autoMatchAllScripts(undefined, {
+      matchingMode: overrides?.matchingMode ?? settings?.matchingMode ?? 'dialogue_flexible',
+      dialogueMatchThreshold:
+        overrides?.dialogueMatchThreshold ?? settings?.dialogueMatchThreshold ?? 0.7,
+    });
     setScripts(res.scripts);
     return res.matchedScriptCount;
+  };
+
+  const handleUpdateMatchingSettings = async (patch: Partial<EngineSettings>) => {
+    if (!settings) return;
+    const saved = await apiClient.saveSettings({
+      ...settings,
+      ...patch,
+    });
+    setSettings(saved);
   };
 
   const handleUpdateScript = async (
@@ -944,6 +1101,15 @@ export default function App() {
       ? `Chi tiết Clip${inspectedVideo ? ` · ${inspectedVideo.filename}` : ''}`
       : (ALL_NAV_ITEMS.find((item) => item.id === activeNav)?.label ?? 'Tổng quan');
 
+  const manualReviewScenesCount = useMemo(
+    () =>
+      scripts.reduce(
+        (sum, sc) => sum + sc.scenes.filter((r) => Boolean(r.needsManualReview)).length,
+        0,
+      ),
+    [scripts],
+  );
+
   const highlightedNav = activeNav === 'analysis' ? returnNav : activeNav;
 
   return (
@@ -951,7 +1117,7 @@ export default function App() {
       <LanternBackdrop />
 
       {/* Thanh điều hướng trái tinh gọn */}
-      <aside className="relative z-10 hidden w-60 shrink-0 flex-col border-r border-amber-200/[0.08] bg-[#06070D]/80 backdrop-blur-2xl lg:flex">
+      <aside className="sticky top-0 h-screen z-10 hidden w-60 shrink-0 flex-col border-r border-amber-200/[0.08] bg-[#06070D]/95 backdrop-blur-2xl lg:flex overflow-y-auto">
         <div className="flex h-16 items-center gap-3 border-b border-amber-200/[0.08] px-6">
           <LanternIcon className="h-5 w-5 shrink-0" />
           <span className="font-display text-lg font-semibold tracking-[0.02em] text-amber-50 whitespace-nowrap">
@@ -971,7 +1137,11 @@ export default function App() {
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setActiveNav(id)}
+                    onClick={() => {
+                      if (id !== 'review') setReviewInitialSection(undefined);
+                      else setReviewInitialSection(manualReviewScenesCount > 0 ? 'manual_review' : undefined);
+                      setActiveNav(id);
+                    }}
                     className={`relative flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left transition-all duration-200 ${
                       active
                         ? 'bg-gradient-to-r from-amber-300/[0.14] via-amber-400/[0.05] to-transparent text-amber-50 shadow-[inset_0_1px_0_0_rgba(253,230,138,0.12)]'
@@ -999,9 +1169,9 @@ export default function App() {
                         {scripts.length}
                       </span>
                     )}
-                    {id === 'review' && stats.needsReviewVideos > 0 && (
+                    {id === 'review' && stats.needsReviewVideos + manualReviewScenesCount > 0 && (
                       <span className="ml-2 shrink-0 text-[11px] font-medium text-amber-200/85 tabular-nums">
-                        {stats.needsReviewVideos}
+                        {stats.needsReviewVideos + manualReviewScenesCount}
                       </span>
                     )}
                   </button>
@@ -1083,7 +1253,7 @@ export default function App() {
 
       {/* Vùng nội dung chính */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 items-center justify-between gap-8 border-b border-amber-200/[0.08] bg-[#06070D]/70 backdrop-blur-xl px-6 lg:px-10">
+        <header className="flex h-16 items-center justify-between gap-4 border-b border-amber-200/[0.08] bg-[#06070D]/70 backdrop-blur-xl px-6 lg:px-10">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1098,30 +1268,22 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <input
-              ref={topUploadRef}
-              type="file"
-              multiple
-              accept=".mp4,.mov,.avi,.mkv,.webm,video/*"
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  void handleUploadFiles(e.target.files);
-                  e.target.value = '';
-                }
-              }}
-            />
+          {(activeNav === 'library' || activeNav === 'settings') && (
             <button
               type="button"
-              disabled={isUploading}
-              onClick={() => topUploadRef.current?.click()}
-              className="lux-btn-gold inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap shrink-0"
+              onClick={() => setPermissionModalOpen(true)}
+              className="lux-btn-ghost inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-medium text-amber-100 whitespace-nowrap"
             >
-              <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span>{isUploading ? 'Đang tải...' : 'Tải Video lên'}</span>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  videos.length > 0 ? 'bg-emerald-400/80' : 'bg-amber-300/90'
+                }`}
+                aria-hidden="true"
+              />
+              <FolderKey className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} aria-hidden="true" />
+              <span>Quyền Máy &amp; Thư mục</span>
             </button>
-          </div>
+          )}
         </header>
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 p-6 lg:p-10">
@@ -1178,8 +1340,6 @@ export default function App() {
                 );
               })()}
               totalScriptScenesCount={scripts.reduce((sum, sc) => sum + sc.scenes.length, 0)}
-              includeScaleArchive={includeScaleArchive}
-              onToggleScaleArchive={setIncludeScaleArchive}
               isDiscovering={isDiscovering}
               onDiscoverCategories={handleDiscoverCategories}
               onRespondSuggestion={handleRespondSuggestion}
@@ -1191,8 +1351,7 @@ export default function App() {
               onOpenFolderStage={(id) => setFolderStageVideoId(id)}
               onRunBatchShowcase={() => {
                 const withSegs = videos.filter((v) => v.segments.length > 0);
-                const batchPool = includeScaleArchive ? withSegs : withSegs.slice(0, 12);
-                handleRunVisualBatch(batchPool.map((v) => v.id));
+                handleRunVisualBatch(withSegs.slice(0, 12).map((v) => v.id));
               }}
               onNavigateToReview={(scriptId) => {
                 if (scriptId) setSelectedScriptId(scriptId);
@@ -1209,16 +1368,18 @@ export default function App() {
               categories={categories}
               scripts={scripts}
               activeScript={activeScript}
+              matchingMode={settings?.matchingMode ?? 'dialogue_flexible'}
+              dialogueMatchThreshold={settings?.dialogueMatchThreshold ?? 0.7}
               initialCategoryFilter={libraryCategoryPreset}
               initialScriptScope={libraryScriptScope}
               initialScopeTarget={libraryScopeTarget}
-              includeScaleArchive={includeScaleArchive}
-              onToggleScaleArchive={setIncludeScaleArchive}
               analyzingVideoIds={analyzingVideoIds}
               isUploading={isUploading}
               uploadStatusText={uploadStatusText}
               onUploadFiles={handleUploadFiles}
               onImportFolder={handleImportFolder}
+              onRequestBrowserFolderAccess={handleRequestBrowserFolderAccess}
+              onOpenPermissionModal={() => setPermissionModalOpen(true)}
               onScanLocalDirectory={handleScanLocalDirectory}
               onAnalyzeVideos={(ids) => handleAnalyzeVideos(ids)}
               onBatchReview={handleBatchReview}
@@ -1238,18 +1399,18 @@ export default function App() {
                 }
               }}
               onOpenScriptsStep={() => setActiveNav('scripts')}
-              onOpenReviewStep={() => setActiveNav('review')}
+              onOpenReviewStep={() => {
+                setReviewInitialSection('manual_review');
+                setActiveNav('review');
+              }}
               onOrganizeUnusedSources={async (scriptId) => {
-                return apiClient.organizeUnusedSources(scriptId, includeScaleArchive);
+                return apiClient.organizeUnusedSources(scriptId);
               }}
               onOrganizeBatchFolders={async (params) => {
-                return apiClient.organizeBatchFolders({
-                  ...params,
-                  includeScale: includeScaleArchive,
-                });
+                return apiClient.organizeBatchFolders(params);
               }}
               onApplyFolderPlan={async (buckets) => {
-                const res = await apiClient.applyFolderPlan(buckets, includeScaleArchive);
+                const res = await apiClient.applyFolderPlan(buckets);
                 setCategories(res.categories);
                 setVideos(res.videos);
                 void refreshActivityOnly();
@@ -1281,8 +1442,7 @@ export default function App() {
               scripts={scripts}
               selectedScriptId={selectedScriptId}
               videos={videos}
-              includeScaleArchive={includeScaleArchive}
-              onToggleScaleArchive={setIncludeScaleArchive}
+              settings={settings}
               onSelectScript={setSelectedScriptId}
               onImportScriptLinks={handleImportScriptLinks}
               onImportScriptText={handleImportScriptText}
@@ -1295,11 +1455,17 @@ export default function App() {
                 setLibraryScopeTarget(scripts.length > 1 ? 'all' : 'single');
                 setActiveNav('library');
               }}
+              onNavigateToReview={() => {
+                setReviewInitialSection('manual_review');
+                setActiveNav('review');
+              }}
               onOpenBatchFolderOrganizer={() => {
-                setLibraryScriptScope('all');
+                setLibraryScriptScope('unused_organize');
                 setLibraryScopeTarget('all');
                 setActiveNav('library');
               }}
+              onUpdateMatchingSettings={handleUpdateMatchingSettings}
+              onRematchAllScripts={handleAutoMatchAllScripts}
             />
           ) : activeNav === 'categories' ? (
             <CategoriesView
@@ -1333,6 +1499,7 @@ export default function App() {
               videos={videos}
               scripts={scripts}
               selectedScriptId={selectedScriptId}
+              initialSection={reviewInitialSection}
               onSelectScript={setSelectedScriptId}
               onUpdateScript={handleUpdateScript}
               onUpdateStatus={(id, status) =>
@@ -1346,6 +1513,7 @@ export default function App() {
             <SettingsView
               settings={settings}
               capabilities={capabilities}
+              localWorkspaceId={localWorkspaceId}
               customFonts={customFonts}
               onUploadCustomFont={async (slot, file) => {
                 const next = await apiClient.uploadCustomFont(slot, file);
@@ -1363,6 +1531,7 @@ export default function App() {
               }}
               onResetDemoCatalog={async () => {
                 const state = await apiClient.resetDemoCatalog();
+                await clearLocalWorkspaceSnapshot(localWorkspaceId);
                 setVideos(state.videos);
                 setCategories(state.categories);
                 setSuggestions(state.suggestions);
@@ -1371,6 +1540,7 @@ export default function App() {
                 setSelectedScriptId(state.scripts?.[0]?.id ?? null);
                 setSettings(state.settings);
               }}
+              onOpenPermissionModal={() => setPermissionModalOpen(true)}
             />
           ) : (
             <div className="flex items-center gap-2 text-xs text-slate-400">
@@ -1439,6 +1609,33 @@ export default function App() {
           }}
         />
       )}
+
+      <input
+        ref={globalFolderFallbackInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleImportFolder(e.target.files, 'link').then(() => {
+              setPermissionModalOpen(false);
+            });
+            e.target.value = '';
+          }
+        }}
+      />
+
+      <LocalPermissionModal
+        isOpen={permissionModalOpen}
+        capabilities={capabilities}
+        defaultWatchDir={settings?.localWatchDirectory ?? 'D:\\MediaArchive\\RawSourceFootage'}
+        isBusy={isUploading}
+        onClose={() => setPermissionModalOpen(false)}
+        onRequestBrowserFolderAccess={handleRequestBrowserFolderAccess}
+        onReauthorizeFolder={handleReauthorizeFolder}
+        onScanLocalPath={handleScanLocalDirectory}
+      />
     </div>
   );
 }

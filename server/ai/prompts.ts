@@ -28,11 +28,13 @@ export function buildVideoAndScenePrompt(params: {
   categories: CategoryNode[];
   settings: EngineSettings;
   customInstructions?: string;
+  hasAudio?: boolean;
 }): string {
-  const { video, frames, categories, settings, customInstructions } = params;
+  const { video, frames, categories, settings, customInstructions, hasAudio = false } = params;
   const frameTimeline = frames
     .map((f, idx) => `Frame ${idx + 1}: timestamp=${f.timecode} (${f.timestampSec.toFixed(1)}s)`)
     .join('\n');
+  const isDialogueMode = settings.matchingMode !== 'visual_only';
 
   const userDirective =
     customInstructions?.trim() || settings.customClassificationInstructions.trim();
@@ -45,6 +47,7 @@ VIDEO METADATA:
 - Duration: ${video.metadata.durationSec.toFixed(1)} seconds
 - Resolution: ${video.metadata.width}x${video.metadata.height}
 - Sampled Frames Provided: ${frames.length}
+- Audio Track Attached: ${hasAudio ? 'YES (listen carefully to extract spoken Vietnamese/English dialogue)' : 'NO (no spoken audio track detected or silent)'}
 ${frameTimeline}
 
 USER-DEFINED CATEGORY TAXONOMY:
@@ -54,18 +57,17 @@ CUSTOM CLASSIFICATION INSTRUCTIONS:
 ${userDirective || 'None specified.'}
 
 STRICT ANALYTICAL RULES:
-1. Distinguish actual visual evidence from assumptions. If an attribute (such as location, specific product brand, or audio dialogue) cannot be observed from the frames, return "Unknown" (or include "Unknown" where appropriate) rather than inventing facts.
+1. Distinguish actual visual/audio evidence from assumptions. If an attribute (such as location or specific product brand) cannot be observed, return "Unknown". For spokenDialogue, transcribe or summarize the actual spoken words heard in the attached audio track; if no audio is attached or no speech is heard, return "Không có thoại". NEVER invent spoken dialogue.
 2. Perform TWO-LEVEL CLASSIFICATION:
-   - Level 1 (Video-Level): Summarize the entire video, assign a mainCategory, relevant subcategories, multi-category list (a video can belong to multiple categories), products appearing, people and activities, location/shooting environment, camera angles & shot types, visual style, potential editing usage, content tags, video quality observations, and confidenceScore (0.0 to 1.0).
-   - Level 2 (Scene-Level): Group the video into meaningful semantic segments across [0, ${Math.max(1, Math.round(video.metadata.durationSec))}] seconds.
+   - Level 1 (Video-Level): Summarize the entire video, assign mainCategory, subcategories, categories, productsAppearing, peopleAndActivities, locationEnvironment, cameraAnglesAndShots, visualStyle, potentialEditingUsage, tags, qualityObservations, spokenDialogue (concise summary/transcript of speech heard in the video, or "Không có thoại"), and confidenceScore (0.0 to 1.0).
+   - Level 2 (Scene-Level): Group the video into meaningful semantic segments across [0, ${Math.max(1, Math.round(video.metadata.durationSec))}] seconds, including spokenDialogue for each segment ("Không có thoại" if silent).
 3. SCENE GROUPING RULES (CRITICAL):
    - Do NOT assume every fixed frame interval is a new scene.
-   - Merge consecutive frames that depict essentially the same activity, subject, and shot purpose into a single continuous segment.
-   - Split into a new segment ONLY when the activity, shot composition (e.g., wide vs macro close-up), or editorial purpose changes meaningfully.
+   - ${isDialogueMode ? 'DIALOGUE-FIRST SEGMENTATION ACTIVE: Split segments primarily at natural spoken-sentence / talking-point / topic transitions when speech is present, OR when the visual activity, shot composition, or editorial purpose changes meaningfully.' : 'Merge consecutive frames that depict essentially the same activity, subject, and shot purpose into a single continuous segment, splitting only when activity, shot composition, or editorial purpose changes meaningfully.'}
    - Avoid excessive micro-segments; aim for clean editorial segments that cover the full video timeline accurately without gaps or overlaps.
    - Every segment's startTimeSec must be >= 0, endTimeSec <= ${Math.max(1, Math.round(video.metadata.durationSec))}, and startTimeSec < endTimeSec.
 4. Use categories from the user-defined taxonomy whenever they fit. If a shot clearly needs a descriptive category not yet in the taxonomy, still provide the best fitting user category as mainCategory/category and note specific descriptors in tags.
-5. Write all human-readable descriptive values (overallDescription, title, visualDescription, mainAction, peopleAndActivities, locationEnvironment, cameraAnglesAndShots, visualStyle, potentialEditingUsage, qualityObservations, tags) in natural, professional Vietnamese, while keeping JSON keys exact and returning "Unknown" when visual evidence is absent.`;
+5. Write all human-readable descriptive values (overallDescription, title, visualDescription, mainAction, peopleAndActivities, locationEnvironment, cameraAnglesAndShots, visualStyle, potentialEditingUsage, qualityObservations, spokenDialogue, tags) in natural, professional Vietnamese, while keeping JSON keys exact and returning "Unknown" (or "Không có thoại" for dialogue) when evidence is absent.`;
 }
 
 export function buildSegmentReanalysisPrompt(params: {
@@ -94,6 +96,7 @@ ${customInstructions?.trim() || 'Refine visual description, main action, product
 RULES:
 - Base everything strictly on visible evidence in the sampled frames.
 - Return "Unknown" for any field that cannot be visually determined.
+- Write all human-readable descriptive fields in natural, professional Vietnamese and prefer category names from the USER-DEFINED TAXONOMY.
 - Provide an accurate confidenceScore between 0.0 and 1.0.`;
 }
 
@@ -128,11 +131,11 @@ Identify 2 to 4 recurring visual, production, or editorial patterns that are NOT
 EXISTING USER CATEGORIES (DO NOT DUPLICATE THESE):
 ${existingList}
 
-ANALYZED LIBRARY SAMPLE:
+ANALYZED LIBRARY:
 ${analyzedSummaries}
 
 RULES:
-1. Suggest genuinely useful, distinct categories or subcategories for video editors searching footage (for example: "Fabric Detail", "360 Turntable", "Unboxing & First Look", "Sizing & Fit Q&A").
+1. Suggest genuinely useful, distinct categories or subcategories in Vietnamese for video editors searching footage (for example: "Cận cảnh Chất liệu", "Bàn xoay Studio 360°", "Mở hộp & Trải nghiệm", "Tư vấn Size & Phom dáng", or deeper subcategories under root trees that have no subcategories yet like "Promotion").
 2. Never suggest a name that already exists in the user's taxonomy.
-3. Include parentCategoryName (matching an existing root category if it should be a subcategory, or empty string if top-level), clear description, rationale grounded in the analyzed videos, and matching exampleVideoIds.`;
+3. Include parentCategoryName (matching an existing root category such as "Promotion" if it should be a deeper subcategory, or empty string if top-level), clear Vietnamese description, Vietnamese rationale grounded in the analyzed videos, and matching exampleVideoIds.`;
 }

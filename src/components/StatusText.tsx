@@ -14,27 +14,27 @@ export function StatusText({ status, compact = false }: StatusTextProps) {
   > = {
     pending_analysis: {
       textClass: 'text-slate-400',
-      dotClass: 'bg-slate-400/70',
+      dotClass: 'bg-slate-400/60',
       Icon: Clock,
     },
     analyzed: {
-      textClass: 'text-indigo-200/90',
-      dotClass: 'bg-indigo-300',
+      textClass: 'text-slate-300',
+      dotClass: 'bg-indigo-300/75',
       Icon: Eye,
     },
     needs_review: {
       textClass: 'text-amber-200',
-      dotClass: 'bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.6)]',
+      dotClass: 'bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.5)]',
       Icon: AlertTriangle,
     },
     approved: {
-      textClass: 'text-emerald-300',
-      dotClass: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.55)]',
+      textClass: 'text-slate-200',
+      dotClass: 'bg-emerald-400/75',
       Icon: CheckCircle2,
     },
     rejected: {
-      textClass: 'text-rose-300',
-      dotClass: 'bg-rose-400',
+      textClass: 'text-rose-300/90',
+      dotClass: 'bg-rose-400/80',
       Icon: XCircle,
     },
   };

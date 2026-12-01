@@ -24,6 +24,15 @@ function classifyUnusedVideoRule(video: VideoAsset): {
     };
   }
 
+  if (video.reviewStatus === 'needs_review') {
+    return {
+      folderName: 'Canh_Lech_Kich_Ban_Duyet_Chay',
+      parentGroup: '02 · Cần duyệt chay ngoài (Lệch kịch bản)',
+      reason: 'Clip có thoại/bối cảnh khác nhiều so với kịch bản (< ngưỡng khớp) hoặc cần người dựng kiểm tra tay.',
+      reusableFor: 'Tách riêng để duyệt chay ngoài trước khi đưa vào dựng',
+    };
+  }
+
   if (video.reviewStatus === 'pending_analysis' || !video.videoAnalysis) {
     return {
       folderName: 'Cho_AI_Quet_Phan_Loai',
@@ -48,10 +57,14 @@ function classifyUnusedVideoRule(video: VideoAsset): {
   if (
     mainCatLower.includes('footwear') ||
     mainCatLower.includes('accessories') ||
+    mainCatLower.includes('giày') ||
+    mainCatLower.includes('phụ kiện') ||
     primaryBlob.includes('turntable') ||
+    primaryBlob.includes('bàn xoay') ||
     primaryBlob.includes('sneaker') ||
     primaryBlob.includes('footwear') ||
-    primaryBlob.includes('handbag')
+    primaryBlob.includes('handbag') ||
+    primaryBlob.includes('túi xách')
   ) {
     return {
       folderName: 'Phu_Kien_San_Pham_360',
@@ -63,7 +76,10 @@ function classifyUnusedVideoRule(video: VideoAsset): {
 
   if (
     mainCatLower.includes('livestream') ||
+    mainCatLower.includes('tư vấn') ||
     primaryBlob.includes('livestream') ||
+    primaryBlob.includes('bình luận') ||
+    primaryBlob.includes('tư vấn') ||
     primaryBlob.includes('comment') ||
     primaryBlob.includes('sizing') ||
     primaryBlob.includes('presenter')
@@ -78,9 +94,13 @@ function classifyUnusedVideoRule(video: VideoAsset): {
 
   if (
     mainCatLower.includes('editorial') ||
+    mainCatLower.includes('ngoại cảnh') ||
+    mainCatLower.includes('chiến dịch') ||
     primaryBlob.includes('outdoor') ||
+    primaryBlob.includes('ngoại cảnh') ||
     primaryBlob.includes('lookbook') ||
-    primaryBlob.includes('campaign')
+    primaryBlob.includes('campaign') ||
+    primaryBlob.includes('chiến dịch')
   ) {
     return {
       folderName: 'Lookbook_Ngoai_Troi_Campaign',
@@ -92,6 +112,10 @@ function classifyUnusedVideoRule(video: VideoAsset): {
 
   if (
     primaryBlob.includes('fabric') ||
+    primaryBlob.includes('chất liệu') ||
+    primaryBlob.includes('cận cảnh') ||
+    primaryBlob.includes('vải') ||
+    primaryBlob.includes('đường may') ||
     primaryBlob.includes('macro') ||
     primaryBlob.includes('texture') ||
     primaryBlob.includes('stitching')
@@ -101,6 +125,24 @@ function classifyUnusedVideoRule(video: VideoAsset): {
       parentGroup: '01 · Kho Dự phòng Tái sử dụng',
       reason: 'Các shot cận chất liệu, đường may & chi tiết bề mặt — rất dễ chèn phủ giọng hoặc làm nhịp chuyển cho các clip bán hàng sau.',
       reusableFor: 'Chèn B-Roll nhấn chất lượng sản phẩm',
+    };
+  }
+
+  if (
+    mainCatLower.includes('promotion') ||
+    primaryBlob.includes('promotion') ||
+    primaryBlob.includes('khuyến mãi') ||
+    primaryBlob.includes('flash sale') ||
+    primaryBlob.includes('voucher') ||
+    primaryBlob.includes('săn deal') ||
+    primaryBlob.includes('giảm giá') ||
+    primaryBlob.includes('chốt đơn')
+  ) {
+    return {
+      folderName: 'Promotion_Uu_Dai_CTA',
+      parentGroup: '01 · Kho Dự phòng Tái sử dụng',
+      reason: 'Clip thông báo ưu đãi, voucher hoặc CTA chốt đơn — dễ cắt ghép vào phần cuối video bán hàng hoặc chạy ads.',
+      reusableFor: 'Clip CTA chốt đơn, flash sale & quảng cáo ưu đãi',
     };
   }
 

@@ -630,7 +630,7 @@ export function BatchFolderStage({
                     isSelected
                       ? 'border-amber-300/60 bg-amber-300/[0.1] shadow-[0_0_20px_rgba(245,158,11,0.12)]'
                       : isCatching
-                        ? 'border-emerald-400/60 bg-emerald-400/[0.1]'
+                        ? 'border-amber-300/60 bg-amber-300/[0.14]'
                         : 'lux-glass-subtle hover:border-amber-200/25'
                   }`}
                 >
@@ -638,9 +638,7 @@ export function BatchFolderStage({
                     <div className="flex items-center gap-2 min-w-0">
                       {caught.length > 0 || isCatching ? (
                         <FolderOpen
-                          className={`h-4 w-4 shrink-0 ${
-                            isCatching ? 'text-emerald-400' : 'text-amber-300'
-                          }`}
+                          className="h-4 w-4 shrink-0 text-amber-300"
                           strokeWidth={1.5}
                         />
                       ) : (
@@ -733,8 +731,9 @@ export function BatchFolderStage({
                         </span>
                       )}
                       {job.status === 'completed' && (
-                        <span className="inline-flex items-center gap-1 text-emerald-300">
-                          <CheckCircle2 className="h-3 w-3" strokeWidth={1.5} /> {job.segmentsCount} cảnh
+                        <span className="inline-flex items-center gap-1.5 text-amber-100">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
+                          <span>{job.segmentsCount} cảnh</span>
                         </span>
                       )}
                       {job.status === 'failed' && (

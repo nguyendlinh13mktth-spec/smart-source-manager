@@ -1,5 +1,9 @@
-import type { ScriptSceneRow, VideoScriptProject } from '../../src/types/media.ts';
-import { getSimulatedSheetCsvByFileId } from '../data/simulatedScripts.ts';
+import type {
+  GoogleSheetTabInfo,
+  ScriptSceneRow,
+  SheetTabInspectionResult,
+  VideoScriptProject,
+} from '../../src/types/media.ts';
 
 function normalizeHeader(cell: string): string {
   return cell
@@ -9,6 +13,45 @@ function normalizeHeader(cell: string): string {
     .replace(/đ/g, 'd')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function isPromotionTabName(name: string): boolean {
+  const norm = normalizeHeader(name);
+  return /promotion|\bpromo\b|promo[_-]/.test(norm);
+}
+
+function decodeJsStringLiteral(raw: string): string {
+  try {
+    const jsonFriendly = raw.replace(/\\x([0-9a-fA-F]{2})/g, '\\u00$1');
+    return JSON.parse(`"${jsonFriendly}"`) as string;
+  } catch {
+    return raw
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\\//g, '/')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  }
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+export class SheetTabSelectionRequiredError extends Error {
+  readonly inspection: SheetTabInspectionResult;
+
+  constructor(message: string, inspection: SheetTabInspectionResult) {
+    super(message);
+    this.name = 'SheetTabSelectionRequiredError';
+    this.inspection = inspection;
+  }
 }
 
 export function extractGoogleSheetTarget(rawUrl: string): {
@@ -29,7 +72,106 @@ export function extractGoogleSheetTarget(rawUrl: string): {
   return { fileId, gid: gidMatch?.[1] };
 }
 
-export async function fetchGoogleSheetCsvFromUrl(rawUrl: string): Promise<string> {
+export function withGoogleSheetGid(rawUrl: string, gid: string): string {
+  const target = extractGoogleSheetTarget(rawUrl);
+  if (!target) return rawUrl;
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+    target.fileId,
+  )}/edit?gid=${encodeURIComponent(gid)}#gid=${encodeURIComponent(gid)}`;
+}
+
+export async function listGoogleSheetTabsFromUrl(
+  rawUrl: string,
+): Promise<SheetTabInspectionResult> {
+  const target = extractGoogleSheetTarget(rawUrl);
+  if (!target) {
+    throw new Error(
+      'Link chưa đúng định dạng Google Sheets hoặc Google Drive. Hãy dán link dạng https://docs.google.com/spreadsheets/d/...',
+    );
+  }
+
+  const htmlViewUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+    target.fileId,
+  )}/htmlview`;
+
+  const res = await fetch(htmlViewUrl, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; SmartSourceManager/1.0)',
+    },
+  });
+
+  const html = await res.text();
+  const redirectedToLogin =
+    res.url.includes('accounts.google.com') ||
+    /<title>[^<]*(Sign in|Đăng nhập)[^<]*<\/title>/i.test(html);
+
+  if (!res.ok || redirectedToLogin) {
+    throw new Error(
+      'Không đọc được file vì Google Sheets đang ở chế độ riêng tư (hoặc không tồn tại). Hãy bật "Chia sẻ -> Bất kỳ ai có đường dẫn -> Người xem" rồi thử lại!',
+    );
+  }
+
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const rawTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]) : '';
+  const spreadsheetTitle = rawTitle
+    .replace(/\s*-\s*Google\s+(Sheets|Trang tính)\s*$/i, '')
+    .trim() || undefined;
+
+  const seenGids = new Set<string>();
+  const tabs: GoogleSheetTabInfo[] = [];
+
+  const pushPattern = /items\.push\(\{name:\s*"((?:\\.|[^"\\])*)"[^}]*?gid:\s*"(\d+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = pushPattern.exec(html)) !== null) {
+    const gid = match[2];
+    if (seenGids.has(gid)) continue;
+    seenGids.add(gid);
+    const name = decodeJsStringLiteral(match[1]).trim() || `Tab #${gid}`;
+    tabs.push({
+      gid,
+      name,
+      isPromotion: isPromotionTabName(name),
+    });
+  }
+
+  if (tabs.length === 0) {
+    const fallbackPattern = /\{name:\s*"((?:\\.|[^"\\])*)"[^}]*?gid=(\d+)/g;
+    while ((match = fallbackPattern.exec(html)) !== null) {
+      const gid = match[2];
+      if (seenGids.has(gid)) continue;
+      seenGids.add(gid);
+      const name = decodeJsStringLiteral(match[1]).trim() || `Tab #${gid}`;
+      tabs.push({
+        gid,
+        name,
+        isPromotion: isPromotionTabName(name),
+      });
+    }
+  }
+
+  if (tabs.length === 0 && target.gid) {
+    tabs.push({
+      gid: target.gid,
+      name: `Tab #${target.gid}`,
+      isPromotion: false,
+    });
+  }
+
+  const promotionTabs = tabs.filter((t) => t.isPromotion);
+  return {
+    fileId: target.fileId,
+    spreadsheetTitle,
+    urlGid: target.gid,
+    tabs,
+    promotionTabs,
+  };
+}
+
+export async function fetchGoogleSheetCsvFromUrl(
+  rawUrl: string,
+  overrideGid?: string,
+): Promise<string> {
   const target = extractGoogleSheetTarget(rawUrl);
   if (!target) {
     throw new Error(
@@ -37,14 +179,10 @@ export async function fetchGoogleSheetCsvFromUrl(rawUrl: string): Promise<string
     );
   }
 
-  const simulatedCsv = getSimulatedSheetCsvByFileId(target.fileId);
-  if (simulatedCsv !== null) {
-    return simulatedCsv;
-  }
-
+  const effectiveGid = overrideGid ?? target.gid;
   const exportUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
     target.fileId,
-  )}/export?format=csv${target.gid ? `&gid=${encodeURIComponent(target.gid)}` : ''}`;
+  )}/export?format=csv${effectiveGid ? `&gid=${encodeURIComponent(effectiveGid)}` : ''}`;
 
   const res = await fetch(exportUrl, {
     redirect: 'follow',
@@ -204,8 +342,10 @@ export function parseScriptBlocksFromGrid(params: {
   sourceType: VideoScriptProject['sourceType'];
   sourceUrl?: string;
   fallbackTitle?: string;
+  sheetTabName?: string;
+  spreadsheetTitle?: string;
 }): VideoScriptProject[] {
-  const { grid, sourceType, sourceUrl, fallbackTitle } = params;
+  const { grid, sourceType, sourceUrl, fallbackTitle, sheetTabName, spreadsheetTitle } = params;
   const now = new Date().toISOString();
 
   const headerPositions: Array<{ rowIdx: number; mapping: ColumnMapping }> = [];
@@ -230,7 +370,7 @@ export function parseScriptBlocksFromGrid(params: {
       blockIdx + 1 < headerPositions.length ? headerPositions[blockIdx + 1].rowIdx : grid.length;
 
     // Tìm dòng tiêu đề clip & trạng thái (như "CLIP PRO CONTENT 3 – Tết này mặc gì?" | "ĐÃ DUYỆT") ở 1-2 dòng ngay trên header
-    let title = fallbackTitle || `Kịch bản Video #${blockIdx + 1}`;
+    let title = fallbackTitle || (sheetTabName ? `${sheetTabName} #${blockIdx + 1}` : `Kịch bản Video #${blockIdx + 1}`);
     let approvalStatus = 'CHỜ XẾP SOURCE';
 
     for (let lookback = Math.max(0, hdr.rowIdx - 2); lookback < hdr.rowIdx; lookback++) {
@@ -287,6 +427,8 @@ export function parseScriptBlocksFromGrid(params: {
         approvalStatus: currentStatus,
         sourceType,
         sourceUrl,
+        sheetTabName,
+        spreadsheetTitle,
         createdAt: now,
         updatedAt: now,
         scenes: currentScenes,
@@ -388,4 +530,113 @@ export function parseScriptBlocksFromGrid(params: {
   }
 
   return projects;
+}
+
+export async function fetchAndParseGoogleSheetUrl(params: {
+  rawUrl: string;
+  selectedGids?: string[];
+}): Promise<VideoScriptProject[]> {
+  const { rawUrl, selectedGids } = params;
+  const target = extractGoogleSheetTarget(rawUrl);
+  if (!target) {
+    throw new Error(
+      'Link chưa đúng định dạng Google Sheets hoặc Google Drive. Hãy dán link dạng https://docs.google.com/spreadsheets/d/...',
+    );
+  }
+
+  const cleanSelected = Array.from(
+    new Set((selectedGids ?? []).map((g) => String(g).trim()).filter(Boolean)),
+  );
+
+  let inspection: SheetTabInspectionResult | null = null;
+  try {
+    inspection = await listGoogleSheetTabsFromUrl(rawUrl);
+  } catch (err) {
+    if (cleanSelected.length === 0 && !target.gid) {
+      throw err;
+    }
+  }
+
+  // Trường hợp 1: Người dùng đã chủ động chọn 1 hoặc nhiều tab cụ thể (bao gồm từ ô chọn Promotion)
+  if (cleanSelected.length > 0) {
+    const allParsed: VideoScriptProject[] = [];
+    for (const gid of cleanSelected) {
+      const tabInfo = inspection?.tabs.find((t) => t.gid === gid);
+      const csvText = await fetchGoogleSheetCsvFromUrl(rawUrl, gid);
+      const grid = parseDelimitedGrid(csvText);
+      const parsed = parseScriptBlocksFromGrid({
+        grid,
+        sourceType: 'google-sheet-link',
+        sourceUrl: withGoogleSheetGid(rawUrl, gid),
+        sheetTabName: tabInfo?.name,
+        spreadsheetTitle: inspection?.spreadsheetTitle,
+        fallbackTitle: tabInfo?.name,
+      });
+      allParsed.push(...parsed);
+    }
+    return allParsed;
+  }
+
+  // Trường hợp 2: Link đã trỏ sẵn tới 1 tab cụ thể khác tab mặc định 0
+  if (target.gid && target.gid !== '0') {
+    const tabInfo = inspection?.tabs.find((t) => t.gid === target.gid);
+    const csvText = await fetchGoogleSheetCsvFromUrl(rawUrl, target.gid);
+    const grid = parseDelimitedGrid(csvText);
+    return parseScriptBlocksFromGrid({
+      grid,
+      sourceType: 'google-sheet-link',
+      sourceUrl: rawUrl.trim(),
+      sheetTabName: tabInfo?.name,
+      spreadsheetTitle: inspection?.spreadsheetTitle,
+      fallbackTitle: tabInfo?.name,
+    });
+  }
+
+  // Trường hợp 3: Link tổng (chưa chỉ định tab hoặc đang ở gid=0) -> Tự động tìm các tab tên Promotion
+  if (inspection && inspection.promotionTabs.length === 1) {
+    const promoTab = inspection.promotionTabs[0];
+    const csvText = await fetchGoogleSheetCsvFromUrl(rawUrl, promoTab.gid);
+    const grid = parseDelimitedGrid(csvText);
+    return parseScriptBlocksFromGrid({
+      grid,
+      sourceType: 'google-sheet-link',
+      sourceUrl: withGoogleSheetGid(rawUrl, promoTab.gid),
+      sheetTabName: promoTab.name,
+      spreadsheetTitle: inspection.spreadsheetTitle,
+      fallbackTitle: promoTab.name,
+    });
+  }
+
+  if (inspection && inspection.promotionTabs.length > 1) {
+    throw new SheetTabSelectionRequiredError(
+      `Tìm thấy ${inspection.promotionTabs.length} tab Promotion trong "${
+        inspection.spreadsheetTitle || 'bảng tính'
+      }". Vui lòng chọn tab Promotion bạn muốn ở ô lựa chọn bên dưới.`,
+      inspection,
+    );
+  }
+
+  // Không có tab Promotion -> thử đọc tab mặc định hoặc tab có bảng kịch bản
+  const fallbackGid = target.gid || inspection?.tabs[0]?.gid;
+  try {
+    const tabInfo = inspection?.tabs.find((t) => t.gid === fallbackGid);
+    const csvText = await fetchGoogleSheetCsvFromUrl(rawUrl, fallbackGid);
+    const grid = parseDelimitedGrid(csvText);
+    return parseScriptBlocksFromGrid({
+      grid,
+      sourceType: 'google-sheet-link',
+      sourceUrl: fallbackGid ? withGoogleSheetGid(rawUrl, fallbackGid) : rawUrl.trim(),
+      sheetTabName: tabInfo?.name,
+      spreadsheetTitle: inspection?.spreadsheetTitle,
+      fallbackTitle: tabInfo?.name,
+    });
+  } catch (err) {
+    if (inspection && inspection.tabs.length > 1) {
+      throw new SheetTabSelectionRequiredError(
+        `Tab đầu tiên không phải bảng kịch bản (file có ${inspection.tabs.length} tab). Hãy chọn đúng tab chứa kịch bản ở ô bên dưới.`,
+        inspection,
+      );
+    }
+    throw err;
+  }
 }

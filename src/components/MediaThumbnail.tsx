@@ -42,7 +42,7 @@ export function MediaThumbnail({
 
       {origin && (
         <span className="pointer-events-none absolute left-2.5 bottom-2 rounded-full bg-[#060813]/70 px-2 py-0.5 text-[10px] font-medium tracking-wide text-amber-100/85 backdrop-blur-md border border-white/[0.08]">
-          {origin === 'uploaded' ? 'Từ máy' : 'Mẫu'}
+          {origin === 'uploaded' ? 'Từ máy' : 'Từ ổ đĩa'}
         </span>
       )}
 

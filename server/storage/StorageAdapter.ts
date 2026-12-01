@@ -10,11 +10,7 @@ import type {
 } from '../../src/types/media.ts';
 import {
   createDefaultSettings,
-  createInitialActivity,
   createInitialCategories,
-  createInitialSampleVideos,
-  createInitialScripts,
-  createInitialSuggestions,
 } from '../data/seedData.ts';
 
 export interface DatabaseState {
@@ -26,196 +22,271 @@ export interface DatabaseState {
   scripts: VideoScriptProject[];
 }
 
+const VALID_WORKSPACE_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+
+export function sanitizeWorkspaceId(raw?: unknown): string {
+  if (typeof raw !== 'string') return 'default';
+  const trimmed = raw.trim();
+  if (!trimmed || !VALID_WORKSPACE_ID_RE.test(trimmed)) {
+    return 'default';
+  }
+  return trimmed;
+}
+
 /**
- * Modular storage contract so the demo JSON persistence layer can be swapped
+ * Modular storage contract so the JSON persistence layer can be swapped
  * cleanly for SQLite (better-sqlite3) when running locally on Windows.
  */
 export interface StorageAdapter {
   readonly driverName: string;
-  init(): Promise<void>;
-  readState(): Promise<DatabaseState>;
-  writeState(nextState: DatabaseState): Promise<void>;
-  listVideos(): Promise<VideoAsset[]>;
-  getVideo(id: string): Promise<VideoAsset | undefined>;
-  upsertVideo(video: VideoAsset): Promise<VideoAsset>;
-  upsertVideoWithActivity(video: VideoAsset, entry: ActivityLogEntry): Promise<VideoAsset>;
-  saveCategories(categories: CategoryNode[]): Promise<CategoryNode[]>;
-  saveSuggestions(suggestions: AICategorySuggestion[]): Promise<AICategorySuggestion[]>;
-  appendActivity(entry: ActivityLogEntry): Promise<void>;
-  saveSettings(settings: EngineSettings): Promise<EngineSettings>;
-  resetSampleCatalog(): Promise<DatabaseState>;
+  init(workspaceId?: string): Promise<void>;
+  readState(workspaceId?: string): Promise<DatabaseState>;
+  writeState(nextState: DatabaseState, workspaceId?: string): Promise<void>;
+  listVideos(workspaceId?: string): Promise<VideoAsset[]>;
+  getVideo(id: string, workspaceId?: string): Promise<VideoAsset | undefined>;
+  upsertVideo(video: VideoAsset, workspaceId?: string): Promise<VideoAsset>;
+  upsertVideoWithActivity(
+    video: VideoAsset,
+    entry: ActivityLogEntry,
+    workspaceId?: string,
+  ): Promise<VideoAsset>;
+  saveCategories(categories: CategoryNode[], workspaceId?: string): Promise<CategoryNode[]>;
+  saveSuggestions(
+    suggestions: AICategorySuggestion[],
+    workspaceId?: string,
+  ): Promise<AICategorySuggestion[]>;
+  appendActivity(entry: ActivityLogEntry, workspaceId?: string): Promise<void>;
+  saveSettings(settings: EngineSettings, workspaceId?: string): Promise<EngineSettings>;
+  resetSampleCatalog(workspaceId?: string): Promise<DatabaseState>;
+}
+
+interface WorkspaceCacheEntry {
+  dbFilePath: string;
+  cachedState: DatabaseState | null;
+  initPromise: Promise<void> | null;
+  writeQueue: Promise<void>;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  flushPendingResolvers: Array<() => void>;
 }
 
 export class JsonFileStorageAdapter implements StorageAdapter {
-  readonly driverName = 'JsonFileStorageAdapter (In-Memory Cached · SQLite-ready)';
-  private readonly dbFilePath: string;
-  private cachedState: DatabaseState | null = null;
-  private initPromise: Promise<void> | null = null;
-  private writeQueue: Promise<void> = Promise.resolve();
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  private flushPendingResolvers: Array<() => void> = [];
+  readonly driverName = 'JsonFileStorageAdapter (Per-Workspace Isolated · SQLite-ready)';
+  private readonly workspacesDir: string;
+  private readonly workspaces = new Map<string, WorkspaceCacheEntry>();
 
   constructor(dataDir = path.resolve(process.cwd(), 'data')) {
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
-    this.dbFilePath = path.join(dataDir, 'smart_source_db.json');
+    this.workspacesDir = path.resolve(dataDir, 'workspaces');
+    if (!fs.existsSync(this.workspacesDir)) {
+      fs.mkdirSync(this.workspacesDir, { recursive: true });
+    }
   }
 
-  async init(): Promise<void> {
-    if (this.cachedState) return;
-    if (!this.initPromise) {
-      this.initPromise = (async () => {
-        if (!fs.existsSync(this.dbFilePath)) {
+  private resolveWorkspaceFilePath(workspaceId: string): string {
+    const safeId = sanitizeWorkspaceId(workspaceId);
+    const resolved = path.resolve(this.workspacesDir, `${safeId}.json`);
+    if (!resolved.startsWith(this.workspacesDir + path.sep)) {
+      throw new Error('Đường dẫn workspace không hợp lệ.');
+    }
+    return resolved;
+  }
+
+  private getEntry(workspaceId?: string): WorkspaceCacheEntry {
+    const safeId = sanitizeWorkspaceId(workspaceId);
+    let entry = this.workspaces.get(safeId);
+    if (!entry) {
+      entry = {
+        dbFilePath: this.resolveWorkspaceFilePath(safeId),
+        cachedState: null,
+        initPromise: null,
+        writeQueue: Promise.resolve(),
+        flushTimer: null,
+        flushPendingResolvers: [],
+      };
+      this.workspaces.set(safeId, entry);
+    }
+    return entry;
+  }
+
+  async init(workspaceId = 'default'): Promise<void> {
+    const entry = this.getEntry(workspaceId);
+    if (entry.cachedState) return;
+    if (!entry.initPromise) {
+      entry.initPromise = (async () => {
+        if (!fs.existsSync(entry.dbFilePath)) {
           const initial: DatabaseState = {
-            videos: createInitialSampleVideos(),
+            videos: [],
             categories: createInitialCategories(),
-            suggestions: createInitialSuggestions(),
-            activity: createInitialActivity(),
+            suggestions: [],
+            activity: [],
             settings: createDefaultSettings(),
-            scripts: createInitialScripts(),
+            scripts: [],
           };
-          this.cachedState = initial;
-          await this.flushToDiskNow(initial);
+          entry.cachedState = initial;
+          await this.flushToDiskNow(entry, initial);
         } else {
-          const raw = await fs.promises.readFile(this.dbFilePath, 'utf-8');
+          const raw = await fs.promises.readFile(entry.dbFilePath, 'utf-8');
           const parsed = JSON.parse(raw) as DatabaseState;
-          // Bảo đảm các trường cài đặt mới và scripts có giá trị mặc định
           parsed.settings = {
             ...createDefaultSettings(),
             ...parsed.settings,
           };
-          parsed.scripts = parsed.scripts ?? createInitialScripts();
-          this.cachedState = parsed;
+          parsed.videos = Array.isArray(parsed.videos) ? parsed.videos : [];
+          parsed.scripts = Array.isArray(parsed.scripts) ? parsed.scripts : [];
+          parsed.suggestions = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
+          parsed.activity = Array.isArray(parsed.activity) ? parsed.activity : [];
+          parsed.categories = Array.isArray(parsed.categories)
+            ? parsed.categories
+            : createInitialCategories();
+          entry.cachedState = parsed;
         }
       })();
     }
-    await this.initPromise;
+    await entry.initPromise;
   }
 
-  private async flushToDiskNow(snapshot: DatabaseState): Promise<void> {
+  private async flushToDiskNow(
+    entry: WorkspaceCacheEntry,
+    snapshot: DatabaseState,
+  ): Promise<void> {
     const payload = JSON.stringify(snapshot);
-    this.writeQueue = this.writeQueue.then(async () => {
-      const tempPath = `${this.dbFilePath}.tmp`;
+    entry.writeQueue = entry.writeQueue.then(async () => {
+      const tempPath = `${entry.dbFilePath}.tmp`;
       await fs.promises.writeFile(tempPath, payload, 'utf-8');
-      await fs.promises.rename(tempPath, this.dbFilePath);
+      await fs.promises.rename(tempPath, entry.dbFilePath);
     });
-    return this.writeQueue;
+    return entry.writeQueue;
   }
 
   /**
    * Gộp các lượt ghi dồn dập khi xử lý lô song song (batch concurrency) để tránh nghẽn I/O ổ đĩa.
    */
-  private scheduleDiskFlush(): void {
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null;
-      const snapshot = this.cachedState;
-      const resolvers = this.flushPendingResolvers.splice(0);
+  private scheduleDiskFlush(entry: WorkspaceCacheEntry): void {
+    if (entry.flushTimer) return;
+    entry.flushTimer = setTimeout(() => {
+      entry.flushTimer = null;
+      const snapshot = entry.cachedState;
+      const resolvers = entry.flushPendingResolvers.splice(0);
       if (!snapshot) {
         resolvers.forEach((r) => r());
         return;
       }
-      void this.flushToDiskNow(snapshot).finally(() => {
+      void this.flushToDiskNow(entry, snapshot).finally(() => {
         resolvers.forEach((r) => r());
       });
     }, 120);
   }
 
-  async readState(): Promise<DatabaseState> {
-    await this.init();
-    return this.cachedState!;
+  async readState(workspaceId = 'default'): Promise<DatabaseState> {
+    await this.init(workspaceId);
+    return this.getEntry(workspaceId).cachedState!;
   }
 
-  async writeState(nextState: DatabaseState): Promise<void> {
-    await this.init();
-    this.cachedState = nextState;
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
+  async writeState(nextState: DatabaseState, workspaceId = 'default'): Promise<void> {
+    await this.init(workspaceId);
+    const entry = this.getEntry(workspaceId);
+    entry.cachedState = nextState;
+    if (entry.flushTimer) {
+      clearTimeout(entry.flushTimer);
+      entry.flushTimer = null;
     }
-    await this.flushToDiskNow(nextState);
+    await this.flushToDiskNow(entry, nextState);
   }
 
-  async listVideos(): Promise<VideoAsset[]> {
-    const state = await this.readState();
+  async listVideos(workspaceId = 'default'): Promise<VideoAsset[]> {
+    const state = await this.readState(workspaceId);
     return state.videos;
   }
 
-  async getVideo(id: string): Promise<VideoAsset | undefined> {
-    const state = await this.readState();
+  async getVideo(id: string, workspaceId = 'default'): Promise<VideoAsset | undefined> {
+    const state = await this.readState(workspaceId);
     return state.videos.find((v) => v.id === id);
   }
 
-  async upsertVideo(video: VideoAsset): Promise<VideoAsset> {
-    const state = await this.readState();
+  async upsertVideo(video: VideoAsset, workspaceId = 'default'): Promise<VideoAsset> {
+    const state = await this.readState(workspaceId);
+    const entry = this.getEntry(workspaceId);
     const idx = state.videos.findIndex((v) => v.id === video.id);
     if (idx >= 0) {
       state.videos[idx] = video;
     } else {
       state.videos.unshift(video);
     }
-    this.scheduleDiskFlush();
+    this.scheduleDiskFlush(entry);
     return video;
   }
 
   async upsertVideoWithActivity(
     video: VideoAsset,
-    entry: ActivityLogEntry,
+    activityEntry: ActivityLogEntry,
+    workspaceId = 'default',
   ): Promise<VideoAsset> {
-    const state = await this.readState();
+    const state = await this.readState(workspaceId);
+    const entry = this.getEntry(workspaceId);
     const idx = state.videos.findIndex((v) => v.id === video.id);
     if (idx >= 0) {
       state.videos[idx] = video;
     } else {
       state.videos.unshift(video);
     }
-    state.activity = [entry, ...state.activity].slice(0, 60);
-    this.scheduleDiskFlush();
+    state.activity = [activityEntry, ...state.activity].slice(0, 60);
+    this.scheduleDiskFlush(entry);
     return video;
   }
 
-  async saveCategories(categories: CategoryNode[]): Promise<CategoryNode[]> {
-    const state = await this.readState();
+  async saveCategories(
+    categories: CategoryNode[],
+    workspaceId = 'default',
+  ): Promise<CategoryNode[]> {
+    const state = await this.readState(workspaceId);
+    const entry = this.getEntry(workspaceId);
     state.categories = categories;
-    await this.flushToDiskNow(state);
+    await this.flushToDiskNow(entry, state);
     return categories;
   }
 
   async saveSuggestions(
     suggestions: AICategorySuggestion[],
+    workspaceId = 'default',
   ): Promise<AICategorySuggestion[]> {
-    const state = await this.readState();
+    const state = await this.readState(workspaceId);
+    const entry = this.getEntry(workspaceId);
     state.suggestions = suggestions;
-    await this.flushToDiskNow(state);
+    await this.flushToDiskNow(entry, state);
     return suggestions;
   }
 
-  async appendActivity(entry: ActivityLogEntry): Promise<void> {
-    const state = await this.readState();
-    state.activity = [entry, ...state.activity].slice(0, 60);
-    this.scheduleDiskFlush();
+  async appendActivity(activityEntry: ActivityLogEntry, workspaceId = 'default'): Promise<void> {
+    const state = await this.readState(workspaceId);
+    const entry = this.getEntry(workspaceId);
+    state.activity = [activityEntry, ...state.activity].slice(0, 60);
+    this.scheduleDiskFlush(entry);
   }
 
-  async saveSettings(settings: EngineSettings): Promise<EngineSettings> {
-    const state = await this.readState();
+  async saveSettings(
+    settings: EngineSettings,
+    workspaceId = 'default',
+  ): Promise<EngineSettings> {
+    const state = await this.readState(workspaceId);
+    const entry = this.getEntry(workspaceId);
     state.settings = settings;
-    await this.flushToDiskNow(state);
+    await this.flushToDiskNow(entry, state);
     return settings;
   }
 
-  async resetSampleCatalog(): Promise<DatabaseState> {
-    const state = await this.readState();
-    const uploadedVideos = state.videos.filter((v) => v.origin === 'uploaded');
+  async resetSampleCatalog(workspaceId = 'default'): Promise<DatabaseState> {
+    const state = await this.readState(workspaceId);
     const nextState: DatabaseState = {
-      videos: [...uploadedVideos, ...createInitialSampleVideos()],
+      videos: [],
       categories: createInitialCategories(),
-      suggestions: createInitialSuggestions(),
-      activity: createInitialActivity(),
+      suggestions: [],
+      activity: [],
       settings: state.settings,
-      scripts: state.scripts ?? createInitialScripts(),
+      scripts: [],
     };
-    await this.writeState(nextState);
+    await this.writeState(nextState, workspaceId);
     return nextState;
   }
 }

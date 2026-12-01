@@ -230,3 +230,131 @@ export async function extractFramesFromVideoUrl(params: {
   }
 }
 
+function encodeMonoWav16Bit(samples: Float32Array, sampleRate: number): Uint8Array {
+  const byteLength = 44 + samples.length * 2;
+  const buffer = new ArrayBuffer(byteLength);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+
+  return new Uint8Array(buffer);
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+export async function extractAudioSampleFromVideo(params: {
+  localFile?: File;
+  videoUrl?: string;
+  maxDurationSec?: number;
+}): Promise<import('../types/media').SampledAudioPayload | undefined> {
+  const { localFile, videoUrl, maxDurationSec = 90 } = params;
+  if (localFile && localFile.size > 120 * 1024 * 1024) {
+    return undefined;
+  }
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return undefined;
+
+  let arrayBuffer: ArrayBuffer | null = null;
+  try {
+    if (localFile) {
+      arrayBuffer = await localFile.arrayBuffer();
+    } else if (videoUrl) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 12000);
+      try {
+        const res = await fetch(videoUrl, { signal: controller.signal });
+        if (!res.ok) return undefined;
+        const lenHeader = Number(res.headers.get('content-length') || 0);
+        if (lenHeader > 120 * 1024 * 1024) return undefined;
+        arrayBuffer = await res.arrayBuffer();
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+
+  if (!arrayBuffer || arrayBuffer.byteLength === 0) return undefined;
+
+  const ctx = new AudioCtx();
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    const targetRate = 8000;
+    const clippedSec = Math.min(decoded.duration, maxDurationSec);
+    if (!Number.isFinite(clippedSec) || clippedSec < 0.3) return undefined;
+
+    const outputLength = Math.max(1, Math.floor(clippedSec * targetRate));
+    const mono = new Float32Array(outputLength);
+    const ratio = decoded.sampleRate / targetRate;
+    const channels = Math.max(1, decoded.numberOfChannels);
+    const channelData = Array.from({ length: channels }, (_, ch) => decoded.getChannelData(ch));
+
+    let peak = 0;
+    for (let i = 0; i < outputLength; i += 1) {
+      const srcIdx = Math.min(decoded.length - 1, Math.floor(i * ratio));
+      let sum = 0;
+      for (let ch = 0; ch < channels; ch += 1) {
+        sum += channelData[ch][srcIdx] || 0;
+      }
+      const val = sum / channels;
+      mono[i] = val;
+      const abs = Math.abs(val);
+      if (abs > peak) peak = abs;
+    }
+
+    // Bỏ qua nếu video hoàn toàn câm để không gửi dữ liệu thừa
+    if (peak < 0.002) {
+      return undefined;
+    }
+
+    const wavBytes = encodeMonoWav16Bit(mono, targetRate);
+    return {
+      mimeType: 'audio/wav',
+      base64Data: uint8ToBase64(wavBytes),
+      durationSec: Number(clippedSec.toFixed(1)),
+    };
+  } catch {
+    return undefined;
+  } finally {
+    void ctx.close().catch(() => {});
+  }
+}
+
+

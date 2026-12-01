@@ -366,7 +366,7 @@ export function ClassificationFolderStage({
                     isSelected
                       ? 'border-amber-300/60 bg-amber-300/[0.1] shadow-[0_0_20px_rgba(245,158,11,0.12)]'
                       : isCatching
-                        ? 'border-emerald-400/60 bg-emerald-400/[0.1]'
+                        ? 'border-amber-300/60 bg-amber-300/[0.14]'
                         : 'lux-glass-subtle hover:border-amber-200/25'
                   }`}
                 >
@@ -379,9 +379,7 @@ export function ClassificationFolderStage({
                     <div className="flex items-center gap-2 min-w-0">
                       {isCatching || caught.length > 0 ? (
                         <FolderOpen
-                          className={`h-5 w-5 shrink-0 ${
-                            isCatching ? 'text-emerald-400' : 'text-amber-300'
-                          }`}
+                          className="h-5 w-5 shrink-0 text-amber-300"
                           strokeWidth={1.5}
                           aria-hidden="true"
                         />

@@ -9,11 +9,8 @@ export function buildFolderDistributionPlan(
   scripts: VideoScriptProject[],
   videos: VideoAsset[],
   includeMatchedScripts = true,
-  includeScaleArchive = true,
 ): UnusedOrganizationPlan {
-  const validIds = new Set(
-    videos.filter((v) => includeScaleArchive || !v.isScaleArchive).map((v) => v.id),
-  );
+  const validIds = new Set(videos.map((v) => v.id));
   const usedIds = new Set<string>();
   const matchedBuckets: UnusedFolderBucket[] = [];
 
@@ -40,9 +37,7 @@ export function buildFolderDistributionPlan(
     }
   });
 
-  const unused = videos.filter(
-    (v) => (includeScaleArchive || !v.isScaleArchive) && !usedIds.has(v.id),
-  );
+  const unused = videos.filter((v) => !usedIds.has(v.id));
   const map = new Map<string, UnusedFolderBucket>();
 
   const classify = (v: VideoAsset) => {
@@ -52,6 +47,14 @@ export function buildFolderDistributionPlan(
         parentGroup: '04 · Cần loại / Lưu tạm',
         reason: 'Clip bị đánh dấu Từ chối — tách riêng để không lẫn vào source dựng.',
         reusableFor: 'Chỉ lưu trữ tham khảo kỹ thuật',
+      };
+    }
+    if (v.reviewStatus === 'needs_review') {
+      return {
+        folderName: 'Canh_Lech_Kich_Ban_Duyet_Chay',
+        parentGroup: '02 · Cần duyệt chay ngoài (Lệch kịch bản)',
+        reason: 'Clip có thoại/bối cảnh khác nhiều so với kịch bản (< ngưỡng khớp) hoặc cần người dựng kiểm tra tay.',
+        reusableFor: 'Tách riêng để duyệt chay ngoài',
       };
     }
     if (v.reviewStatus === 'pending_analysis' || !v.videoAnalysis) {
@@ -77,10 +80,14 @@ export function buildFolderDistributionPlan(
     if (
       mainCatLower.includes('footwear') ||
       mainCatLower.includes('accessories') ||
+      mainCatLower.includes('giày') ||
+      mainCatLower.includes('phụ kiện') ||
       primaryBlob.includes('turntable') ||
+      primaryBlob.includes('bàn xoay') ||
       primaryBlob.includes('sneaker') ||
       primaryBlob.includes('footwear') ||
-      primaryBlob.includes('handbag')
+      primaryBlob.includes('handbag') ||
+      primaryBlob.includes('túi xách')
     ) {
       return {
         folderName: 'Phu_Kien_San_Pham_360',
@@ -91,7 +98,10 @@ export function buildFolderDistributionPlan(
     }
     if (
       mainCatLower.includes('livestream') ||
+      mainCatLower.includes('tư vấn') ||
       primaryBlob.includes('livestream') ||
+      primaryBlob.includes('bình luận') ||
+      primaryBlob.includes('tư vấn') ||
       primaryBlob.includes('comment') ||
       primaryBlob.includes('presenter')
     ) {
@@ -104,9 +114,13 @@ export function buildFolderDistributionPlan(
     }
     if (
       mainCatLower.includes('editorial') ||
+      mainCatLower.includes('ngoại cảnh') ||
+      mainCatLower.includes('chiến dịch') ||
       primaryBlob.includes('outdoor') ||
+      primaryBlob.includes('ngoại cảnh') ||
       primaryBlob.includes('lookbook') ||
-      primaryBlob.includes('campaign')
+      primaryBlob.includes('campaign') ||
+      primaryBlob.includes('chiến dịch')
     ) {
       return {
         folderName: 'Lookbook_Ngoai_Troi_Campaign',
@@ -117,6 +131,10 @@ export function buildFolderDistributionPlan(
     }
     if (
       primaryBlob.includes('fabric') ||
+      primaryBlob.includes('chất liệu') ||
+      primaryBlob.includes('cận cảnh') ||
+      primaryBlob.includes('vải') ||
+      primaryBlob.includes('đường may') ||
       primaryBlob.includes('macro') ||
       primaryBlob.includes('texture') ||
       primaryBlob.includes('stitching')
@@ -126,6 +144,23 @@ export function buildFolderDistributionPlan(
         parentGroup: '01 · Kho Dự phòng Tái sử dụng',
         reason: 'Cảnh macro cận vải & đường may — dùng làm B-roll chèn phủ giọng cho các clip sau.',
         reusableFor: 'B-Roll nhấn chất lượng sản phẩm',
+      };
+    }
+    if (
+      mainCatLower.includes('promotion') ||
+      primaryBlob.includes('promotion') ||
+      primaryBlob.includes('khuyến mãi') ||
+      primaryBlob.includes('flash sale') ||
+      primaryBlob.includes('voucher') ||
+      primaryBlob.includes('săn deal') ||
+      primaryBlob.includes('giảm giá') ||
+      primaryBlob.includes('chốt đơn')
+    ) {
+      return {
+        folderName: 'Promotion_Uu_Dai_CTA',
+        parentGroup: '01 · Kho Dự phòng Tái sử dụng',
+        reason: 'Clip ưu đãi, voucher hoặc CTA chốt đơn dư — dùng ghép cuối video bán hàng.',
+        reusableFor: 'CTA chốt đơn & clip quảng cáo khuyến mãi',
       };
     }
     return {

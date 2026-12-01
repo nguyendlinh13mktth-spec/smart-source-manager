@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Database,
   Download,
   FileSpreadsheet,
   Film,
+  FolderKey,
   FolderOpen,
   FolderOutput,
   FolderTree,
@@ -19,11 +18,11 @@ import {
   List,
   Loader2,
   Play,
-  RefreshCw,
   Search,
   Square,
   Upload,
 } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import type {
   CategoryNode,
   ReviewStatus,
@@ -38,6 +37,7 @@ import {
   REVIEW_STATUS_LABELS,
   searchSegmentsAcrossLibrary,
 } from '../utils/libraryMetrics';
+import { LuxSelect } from './LuxSelect';
 import { MediaThumbnail } from './MediaThumbnail';
 import { StatusText } from './StatusText';
 
@@ -46,17 +46,19 @@ interface SourceLibraryViewProps {
   categories: CategoryNode[];
   scripts?: VideoScriptProject[];
   activeScript?: VideoScriptProject | null;
+  matchingMode?: 'dialogue_flexible' | 'visual_only';
+  dialogueMatchThreshold?: number;
   initialSearchQuery?: string;
   initialCategoryFilter?: string;
   initialScriptScope?: ScriptScopeMode;
   initialScopeTarget?: 'single' | 'all';
-  includeScaleArchive: boolean;
-  onToggleScaleArchive: (next: boolean) => void;
   analyzingVideoIds: string[];
   isUploading: boolean;
   uploadStatusText: string | null;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
   onImportFolder: (files: FileList | File[], mode: 'link' | 'upload') => Promise<void>;
+  onRequestBrowserFolderAccess?: () => Promise<void>;
+  onOpenPermissionModal?: () => void;
   onScanLocalDirectory: (directoryPath: string) => Promise<void>;
   onAnalyzeVideos: (videoIds: string[]) => Promise<void>;
   onBatchReview: (videoIds: string[], status: ReviewStatus) => Promise<void>;
@@ -94,17 +96,19 @@ export function SourceLibraryView({
   categories,
   scripts = [],
   activeScript = null,
+  matchingMode = 'dialogue_flexible',
+  dialogueMatchThreshold = 0.7,
   initialSearchQuery = '',
   initialCategoryFilter = 'all',
   initialScriptScope = 'all',
   initialScopeTarget,
-  includeScaleArchive,
-  onToggleScaleArchive,
   analyzingVideoIds,
   isUploading,
   uploadStatusText,
   onUploadFiles,
   onImportFolder,
+  onRequestBrowserFolderAccess,
+  onOpenPermissionModal,
   onScanLocalDirectory,
   onAnalyzeVideos,
   onBatchReview,
@@ -117,7 +121,6 @@ export function SourceLibraryView({
   onOpenReviewStep,
   onOrganizeUnusedSources,
   onOrganizeBatchFolders,
-  onApplyFolderPlan,
 }: SourceLibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -130,13 +133,14 @@ export function SourceLibraryView({
   );
   const [includeMatchedInPlan, setIncludeMatchedInPlan] = useState<boolean>(scripts.length > 1);
   const [isApplyingToScript, setIsApplyingToScript] = useState(false);
-  const [stepActionNotice, setStepActionNotice] = useState<string | null>(null);
   const [showMetaDetails, setShowMetaDetails] = useState(false);
   const [aiUnusedPlan, setAiUnusedPlan] = useState<UnusedOrganizationPlan | null>(null);
   const [isOrganizingUnused, setIsOrganizingUnused] = useState(false);
-  const [isApplyingFolders, setIsApplyingFolders] = useState(false);
-  const [folderPlanNotice, setFolderPlanNotice] = useState<string | null>(null);
   const [expandedBucketIds, setExpandedBucketIds] = useState<Set<string>>(new Set());
+  const [selectedBucketId, setSelectedBucketId] = useState<string | null>(null);
+  const [showAllBucketsDetail, setShowAllBucketsDetail] = useState(false);
+  const [stageAnimationKey, setStageAnimationKey] = useState(1);
+  const prefersReducedMotion = useReducedMotion();
   const aiPlanCacheRef = useRef<Map<string, UnusedOrganizationPlan>>(new Map());
   const [searchMode, setSearchMode] = useState<SearchMode>('videos');
   const [query, setQuery] = useState(initialSearchQuery);
@@ -202,6 +206,7 @@ export function SourceLibraryView({
     const matchedIds = new Set(
       allScenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
     );
+    const manualReviewCount = allScenes.filter((s) => Boolean(s.needsManualReview)).length;
     const tokenSet = new Set<string>();
     const rawTokens = allScenes
       .map((s) => `${s.location} ${s.visualShot} ${s.dialogue} ${s.refCode}`)
@@ -230,6 +235,7 @@ export function SourceLibraryView({
       locations,
       refs,
       matchedIds,
+      manualReviewCount,
       tokens: Array.from(tokenSet),
     };
   }, [effectiveTargetScripts]);
@@ -240,9 +246,8 @@ export function SourceLibraryView({
       effectiveTargetScripts,
       videos,
       includeMatchedInPlan,
-      includeScaleArchive,
     );
-  }, [effectiveTargetScripts, videos, includeMatchedInPlan, includeScaleArchive]);
+  }, [effectiveTargetScripts, videos, includeMatchedInPlan]);
 
   const unusedSignature = useMemo(() => {
     if (effectiveTargetScripts.length === 0 || !localUnusedPlan) return '';
@@ -250,19 +255,15 @@ export function SourceLibraryView({
     const bucketSummary = localUnusedPlan.buckets
       .map((b) => `${b.id}:${b.videoIds.length}`)
       .join('|');
-    return `${scriptKey}::${includeMatchedInPlan ? '1' : '0'}::${
-      includeScaleArchive ? '1k' : 'base'
-    }::${videos.length}::${bucketSummary}`;
+    return `${scriptKey}::${includeMatchedInPlan ? '1' : '0'}::${videos.length}::${bucketSummary}`;
   }, [
     effectiveTargetScripts,
     localUnusedPlan,
     includeMatchedInPlan,
-    includeScaleArchive,
     videos.length,
   ]);
 
   useEffect(() => {
-    setFolderPlanNotice(null);
     if (!unusedSignature) {
       setAiUnusedPlan(null);
       return;
@@ -332,14 +333,24 @@ export function SourceLibraryView({
     return localUnusedPlan;
   }, [effectiveTargetScripts, localUnusedPlan, aiUnusedPlan]);
 
+  useEffect(() => {
+    if (!effectiveUnusedPlan || effectiveUnusedPlan.buckets.length === 0) {
+      setSelectedBucketId(null);
+      return;
+    }
+    setSelectedBucketId((prev) =>
+      prev && effectiveUnusedPlan.buckets.some((b) => b.id === prev)
+        ? prev
+        : effectiveUnusedPlan.buckets[0].id,
+    );
+  }, [effectiveUnusedPlan]);
+
   const videoMap = useMemo(() => new Map(videos.map((v) => [v.id, v])), [videos]);
 
   const matchedByScriptCount = useMemo(() => {
     if (!scriptSummary) return 0;
-    return videos.filter(
-      (v) => (includeScaleArchive || !v.isScaleArchive) && scriptSummary.matchedIds.has(v.id),
-    ).length;
-  }, [videos, scriptSummary, includeScaleArchive]);
+    return videos.filter((v) => scriptSummary.matchedIds.has(v.id)).length;
+  }, [videos, scriptSummary]);
 
   const unusedByScriptCount = effectiveUnusedPlan?.totalUnusedCount ?? 0;
 
@@ -624,31 +635,28 @@ export function SourceLibraryView({
               }}
             />
 
-            <button
-              type="button"
-              onClick={() => {
-                onToggleScaleArchive(!includeScaleArchive);
-                setPage(1);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                includeScaleArchive
-                  ? 'border-amber-300/45 bg-amber-300/[0.12] text-amber-100'
-                  : 'lux-btn-ghost text-slate-300'
-              }`}
-            >
-              <Database className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} aria-hidden="true" />
-              <span>{includeScaleArchive ? 'Kho 1.000: Bật' : 'Bật kho 1.000'}</span>
-            </button>
-
-            <select
-              aria-label="Chế độ khi chọn thư mục"
+            <LuxSelect
+              compact
+              ariaLabel="Chế độ khi chọn thư mục"
               value={folderMode}
-              onChange={(e) => setFolderMode(e.target.value as 'link' | 'upload')}
-              className="lux-input rounded-lg px-2.5 py-1.5 text-xs text-slate-300"
-            >
-              <option value="link">Liên kết nhanh</option>
-              <option value="upload">Tải lên máy chủ</option>
-            </select>
+              onChange={(val) => setFolderMode(val as 'link' | 'upload')}
+              className="w-40"
+              options={[
+                { value: 'link', label: 'Liên kết nhanh' },
+                { value: 'upload', label: 'Tải lên máy chủ' },
+              ]}
+            />
+
+            {onOpenPermissionModal && (
+              <button
+                type="button"
+                onClick={onOpenPermissionModal}
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-amber-200 whitespace-nowrap"
+              >
+                <FolderKey className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} aria-hidden="true" />
+                <span>Quyền máy</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -676,7 +684,13 @@ export function SourceLibraryView({
             <button
               type="button"
               disabled={isUploading}
-              onClick={() => folderInputRef.current?.click()}
+              onClick={() => {
+                if (folderMode === 'link' && onRequestBrowserFolderAccess) {
+                  void onRequestBrowserFolderAccess();
+                } else {
+                  folderInputRef.current?.click();
+                }
+              }}
               className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-60 whitespace-nowrap"
             >
               <FolderUp className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -729,6 +743,22 @@ export function SourceLibraryView({
                   <span>
                     {scriptSummary.locations.length} bối cảnh · {scriptSummary.refs.length} mã Ref
                   </span>
+                  <span className="text-amber-200/85">
+                    ·{' '}
+                    {matchingMode === 'dialogue_flexible'
+                      ? `Chia theo Thoại (ngưỡng ${Math.round(dialogueMatchThreshold * 100)}%)`
+                      : `Khớp Hình ảnh (ngưỡng ${Math.round(dialogueMatchThreshold * 100)}%)`}
+                  </span>
+                  {scriptSummary.manualReviewCount > 0 && onOpenReviewStep && (
+                    <button
+                      type="button"
+                      onClick={onOpenReviewStep}
+                      className="inline-flex items-center gap-1.5 text-amber-200 hover:text-amber-100 transition-colors"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true" />
+                      <span>{scriptSummary.manualReviewCount} cảnh lệch → duyệt chay ngoài</span>
+                    </button>
+                  )}
                   {(scriptSummary.locations.length > 0 || scriptSummary.refs.length > 0) && (
                     <button
                       type="button"
@@ -781,7 +811,6 @@ export function SourceLibraryView({
                   disabled={isApplyingToScript || videos.length === 0}
                   onClick={async () => {
                     setIsApplyingToScript(true);
-                    setStepActionNotice(null);
                     try {
                       if (onAutoMatchInLibrary) {
                         await onAutoMatchInLibrary(scopeTarget, effectiveTargetScripts[0]?.id);
@@ -793,14 +822,12 @@ export function SourceLibraryView({
                       }
                       setScriptScope('unused_organize');
                       setSearchMode('videos');
-                      setStepActionNotice(
-                        `Đã đối chiếu ${videos.length.toLocaleString('vi-VN')} video với ${effectiveTargetScripts.length} kịch bản và dựng sơ đồ chia thư mục.`,
-                      );
+                      setStageAnimationKey((k) => k + 1);
                     } finally {
                       setIsApplyingToScript(false);
                     }
                   }}
-                  className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
+                  className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
                 >
                   {isApplyingToScript ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
@@ -856,15 +883,8 @@ export function SourceLibraryView({
               </div>
             )}
 
-            {stepActionNotice && (
-              <div className="flex items-center gap-2 border-t border-emerald-400/20 pt-3 text-xs text-emerald-200">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" strokeWidth={1.5} aria-hidden="true" />
-                <span>{stepActionNotice}</span>
-              </div>
-            )}
-
             {/* 3 chế độ xem */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200/[0.07] pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4">
               <div className="lux-glass-subtle inline-flex flex-wrap items-center gap-1 rounded-xl p-1">
                 <button
                   type="button"
@@ -874,7 +894,7 @@ export function SourceLibraryView({
                   }}
                   className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
                     scriptScope === 'all'
-                      ? 'bg-amber-200/[0.14] text-amber-50'
+                      ? 'bg-amber-300/[0.14] text-amber-50'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -890,8 +910,8 @@ export function SourceLibraryView({
                   }}
                   className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
                     scriptScope === 'matched_script'
-                      ? 'bg-indigo-400/20 text-indigo-100 border border-indigo-300/35'
-                      : 'text-indigo-300/90 hover:bg-indigo-400/10'
+                      ? 'bg-amber-300/[0.14] text-amber-50 border border-amber-300/35'
+                      : 'text-slate-300 hover:text-amber-100'
                   }`}
                 >
                   Source khớp Kịch bản ({matchedByScriptCount})
@@ -911,7 +931,7 @@ export function SourceLibraryView({
                 >
                   <FolderTree className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                   <span>
-                    Sơ đồ Chia Folder ({matchedByScriptCount} khớp · {unusedByScriptCount} dư)
+                    Sơ đồ Chia Folder ({matchedByScriptCount} khớp / {unusedByScriptCount} dư)
                   </span>
                 </button>
               </div>
@@ -1005,89 +1025,89 @@ export function SourceLibraryView({
               />
             </div>
 
-            <select
+            <LuxSelect
               value={originFilter}
-              onChange={(e) => {
-                setOriginFilter(e.target.value as 'all' | 'uploaded' | 'sample');
+              onChange={(val) => {
+                setOriginFilter(val as 'all' | 'uploaded' | 'sample');
                 setPage(1);
               }}
-              aria-label="Lọc theo nguồn"
-              className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
-            >
-              <option value="all">Tất cả nguồn</option>
-              <option value="uploaded">Video từ máy</option>
-              <option value="sample">Kho mẫu</option>
-            </select>
+              ariaLabel="Lọc theo nguồn"
+              className="md:col-span-2"
+              options={[
+                { value: 'all', label: 'Tất cả nguồn' },
+                { value: 'uploaded', label: 'Video từ máy' },
+              ]}
+            />
 
-            <select
+            <LuxSelect
               value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
+              onChange={(val) => {
+                setCategoryFilter(val);
                 setPage(1);
               }}
-              aria-label="Lọc theo danh mục"
-              className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
-            >
-              <option value="all">Tất cả danh mục</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.name}>
-                  {c.parentId ? `— ${c.name}` : c.name}
-                </option>
-              ))}
-            </select>
+              ariaLabel="Lọc theo danh mục"
+              className="md:col-span-2"
+              options={[
+                { value: 'all', label: 'Tất cả danh mục' },
+                ...categories.map((c) => ({
+                  value: c.name,
+                  label: c.parentId ? `— ${c.name}` : c.name,
+                })),
+              ]}
+            />
 
-            <select
+            <LuxSelect
               value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value as ReviewStatus | 'all');
+              onChange={(val) => {
+                setStatusFilter(val as ReviewStatus | 'all');
                 setPage(1);
               }}
-              aria-label="Lọc theo trạng thái"
-              className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
-            >
-              <option value="all">Tất cả trạng thái</option>
-              {(Object.keys(REVIEW_STATUS_LABELS) as ReviewStatus[]).map((st) => (
-                <option key={st} value={st}>
-                  {REVIEW_STATUS_LABELS[st]}
-                </option>
-              ))}
-            </select>
+              ariaLabel="Lọc theo trạng thái"
+              className="md:col-span-2"
+              options={[
+                { value: 'all', label: 'Tất cả trạng thái' },
+                ...(Object.keys(REVIEW_STATUS_LABELS) as ReviewStatus[]).map((st) => ({
+                  value: st,
+                  label: REVIEW_STATUS_LABELS[st],
+                })),
+              ]}
+            />
 
             {searchMode === 'videos' ? (
-              <select
+              <LuxSelect
                 value={`${sortBy}:${sortDir}`}
-                onChange={(e) => {
-                  const [field, dir] = e.target.value.split(':');
+                onChange={(val) => {
+                  const [field, dir] = val.split(':');
                   setSortBy(field as SortField);
                   setSortDir(dir as 'asc' | 'desc');
                 }}
-                aria-label="Sắp xếp video"
-                className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
-              >
-                <option value="uploadedAt:desc">Mới nhất trước</option>
-                <option value="uploadedAt:asc">Cũ nhất trước</option>
-                <option value="duration:desc">Dài nhất trước</option>
-                <option value="duration:asc">Ngắn nhất trước</option>
-                <option value="filename:asc">Tên tệp (A–Z)</option>
-                <option value="status:asc">Trạng thái duyệt</option>
-              </select>
+                ariaLabel="Sắp xếp video"
+                className="md:col-span-2"
+                menuClassName="right-0 left-auto"
+                options={[
+                  { value: 'uploadedAt:desc', label: 'Mới nhất trước' },
+                  { value: 'uploadedAt:asc', label: 'Cũ nhất trước' },
+                  { value: 'duration:desc', label: 'Dài nhất trước' },
+                  { value: 'duration:asc', label: 'Ngắn nhất trước' },
+                  { value: 'filename:asc', label: 'Tên tệp (A–Z)' },
+                  { value: 'status:asc', label: 'Trạng thái duyệt' },
+                ]}
+              />
             ) : (
-              <select
+              <LuxSelect
                 value={shotTypeFilter}
-                onChange={(e) => {
-                  setShotTypeFilter(e.target.value);
+                onChange={(val) => {
+                  setShotTypeFilter(val);
                   setPage(1);
                 }}
-                aria-label="Lọc theo cỡ cảnh"
-                className="lux-input rounded-lg px-2.5 py-2 text-xs text-slate-200 md:col-span-2"
-              >
-                <option value="all">Tất cả cỡ cảnh</option>
-                {availableShotTypes.map((shot) => (
-                  <option key={shot} value={shot}>
-                    {shot}
-                  </option>
-                ))}
-              </select>
+                ariaLabel="Lọc theo cỡ cảnh"
+                className="md:col-span-2"
+                menuClassName="right-0 left-auto"
+                options={[
+                  { value: 'all', label: 'Tất cả cỡ cảnh' },
+                  ...availableShotTypes.map((shot) => ({ value: shot, label: shot })),
+                ]}
+              />
             )}
           </div>
 
@@ -1110,24 +1130,22 @@ export function SourceLibraryView({
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-500">Thẻ:</span>
-                <select
+              <div className="flex items-center gap-2.5">
+                <span className="text-xs text-slate-400">Thẻ:</span>
+                <LuxSelect
+                  compact
                   value={tagFilter}
-                  onChange={(e) => {
-                    setTagFilter(e.target.value);
+                  onChange={(val) => {
+                    setTagFilter(val);
                     setPage(1);
                   }}
-                  aria-label="Lọc theo thẻ"
-                  className="lux-input rounded-lg px-2.5 py-1 text-xs text-slate-300"
-                >
-                  <option value="all">Tất cả thẻ</option>
-                  {availableTags.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel="Lọc theo thẻ"
+                  className="w-44"
+                  options={[
+                    { value: 'all', label: 'Tất cả thẻ' },
+                    ...availableTags.map((t) => ({ value: t, label: t })),
+                  ]}
+                />
               </div>
 
               {pagedVideos.length > 0 && (
@@ -1195,9 +1213,10 @@ export function SourceLibraryView({
             <button
               type="button"
               onClick={() => onBatchReview(selectedIds, 'approved')}
-              className="rounded-lg border border-emerald-400/35 bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition-colors whitespace-nowrap"
+              className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg border-amber-300/35 px-3 py-1.5 text-xs font-medium text-amber-100 hover:border-amber-300/55 whitespace-nowrap"
             >
-              Duyệt
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
+              <span>Duyệt</span>
             </button>
             <button
               type="button"
@@ -1217,349 +1236,767 @@ export function SourceLibraryView({
         </div>
       )}
 
-      {/* Khu vực kết quả: Sơ đồ Chia Folder / Kho Video / Phân cảnh */}
+      {/* Khu vực kết quả: Sơ đồ Chia Folder trực quan / Kho Video / Phân cảnh */}
       {scriptScope === 'unused_organize' && effectiveUnusedPlan ? (
-        <section className="space-y-6">
-          <div className="lux-glass flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 lg:p-7">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-baseline gap-3">
-                <FolderTree className="h-4 w-4 text-amber-300 self-center" strokeWidth={1.5} aria-hidden="true" />
-                <h2 className="font-display text-xl lg:text-2xl font-medium text-amber-50">
-                  {includeMatchedInPlan
-                    ? `Sơ đồ Chia Folder: ${effectiveTargetScripts.length} Kịch bản + ${effectiveUnusedPlan.totalUnusedCount} Source dư`
-                    : `Sơ đồ Chia Folder: ${effectiveUnusedPlan.totalUnusedCount} Source dư`}
-                </h2>
-                <span className="text-xs text-slate-400 tabular-nums">
-                  {isOrganizingUnused
-                    ? 'Đang tối ưu...'
-                    : `${effectiveUnusedPlan.buckets.length} thư mục`}
-                </span>
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={includeMatchedInPlan}
-                  onChange={(e) => setIncludeMatchedInPlan(e.target.checked)}
-                  className="accent-amber-300"
-                />
-                <span>Gồm cả thư mục riêng cho từng Kịch bản đã khớp</span>
-              </label>
-            </div>
+        <section className="space-y-8">
+          {(() => {
+            const poolVideos = videos;
+            const matchedBuckets = effectiveUnusedPlan.buckets.filter((b) =>
+              b.id.startsWith('ufb_script_'),
+            );
+            const unusedBuckets = effectiveUnusedPlan.buckets.filter(
+              (b) => !b.id.startsWith('ufb_script_'),
+            );
+            const matchedUniqueVideoIds = new Set<string>(
+              matchedBuckets.length > 0
+                ? matchedBuckets.flatMap((b) => b.videoIds)
+                : Array.from(scriptSummary?.matchedIds ?? []),
+            );
+            const matchedSourceVideos = poolVideos.filter((v) => matchedUniqueVideoIds.has(v.id));
+            const unusedSourceVideos = poolVideos.filter((v) => !matchedUniqueVideoIds.has(v.id));
+            const totalMatchedClips = matchedBuckets.reduce((s, b) => s + b.videoIds.length, 0);
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              {(onOrganizeBatchFolders || onOrganizeUnusedSources) &&
-                effectiveTargetScripts.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={isOrganizingUnused || effectiveUnusedPlan.totalUnusedCount === 0}
-                    onClick={async () => {
-                      setIsOrganizingUnused(true);
-                      setFolderPlanNotice(null);
-                      try {
-                        const plan = onOrganizeBatchFolders
-                          ? await onOrganizeBatchFolders({
-                              scriptIds: effectiveTargetScripts.map((s) => s.id),
-                              includeMatchedScripts: includeMatchedInPlan,
-                            })
-                          : await onOrganizeUnusedSources!(effectiveTargetScripts[0].id);
-                        if (unusedSignature) {
-                          aiPlanCacheRef.current.set(unusedSignature, plan);
-                        }
-                        setAiUnusedPlan(plan);
-                        setFolderPlanNotice(
-                          `Đã cập nhật ${plan.buckets.length} thư mục (${effectiveTargetScripts.length} kịch bản · ${plan.totalUnusedCount} source dư).`,
-                        );
-                      } finally {
-                        setIsOrganizingUnused(false);
-                      }
-                    }}
-                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-amber-200 disabled:opacity-50"
-                  >
-                    {isOrganizingUnused ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                    <span>{isOrganizingUnused ? 'Đang chia...' : 'Gợi ý lại'}</span>
-                  </button>
-                )}
+            const groupedBuckets = Array.from(
+              effectiveUnusedPlan.buckets.reduce((groups, bucket) => {
+                const arr = groups.get(bucket.parentGroup) ?? [];
+                arr.push(bucket);
+                groups.set(bucket.parentGroup, arr);
+                return groups;
+              }, new Map<string, UnusedFolderBucket[]>()),
+            );
+            const activeBucket =
+              effectiveUnusedPlan.buckets.find((b) => b.id === selectedBucketId) ??
+              effectiveUnusedPlan.buckets[0];
+            const activeBucketVideos = activeBucket
+              ? activeBucket.videoIds
+                  .map((id) => videoMap.get(id))
+                  .filter((v): v is VideoAsset => Boolean(v))
+              : [];
 
-              <button
-                type="button"
-                disabled={effectiveUnusedPlan.totalUnusedCount === 0}
-                onClick={() => {
-                  const allUnusedIds = effectiveUnusedPlan.buckets.flatMap((b) => b.videoIds);
-                  onRunVisualBatch(allUnusedIds);
-                }}
-                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-              >
-                <Layers className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
-                <span>Xem mô phỏng</span>
-              </button>
+            return (
+              <div className="space-y-8">
+                {/* Khối minh họa trực quan: Nguồn gốc → Đối chiếu Kịch bản → Tách Source dư */}
+                <div className="lux-glass rounded-2xl p-6 lg:p-7 space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-4">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <h3 className="font-display text-xl font-medium text-amber-50">
+                        Sơ đồ Luồng Phân bổ Source
+                      </h3>
+                      {isOrganizingUnused && (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-amber-200">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+                          <span>Đang phân bổ...</span>
+                        </span>
+                      )}
+                    </div>
 
-              {onApplyFolderPlan && (
-                <button
-                  type="button"
-                  disabled={isApplyingFolders || effectiveUnusedPlan.buckets.length === 0}
-                  onClick={async () => {
-                    setIsApplyingFolders(true);
-                    setFolderPlanNotice(null);
-                    try {
-                      const updatedCount = await onApplyFolderPlan(effectiveUnusedPlan.buckets);
-                      setFolderPlanNotice(
-                        `Đã áp dụng cây thư mục cho ${updatedCount} source dư (tệp gốc giữ nguyên).`,
-                      );
-                    } finally {
-                      setIsApplyingFolders(false);
-                    }
-                  }}
-                  className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-50"
-                >
-                  {isApplyingFolders ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
-                  ) : (
-                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                  )}
-                  <span>{isApplyingFolders ? 'Đang áp dụng...' : 'Áp dụng Cây Thư mục'}</span>
-                </button>
-              )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300 hover:text-amber-100 transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={includeMatchedInPlan}
+                          onChange={(e) => {
+                            setIncludeMatchedInPlan(e.target.checked);
+                            setStageAnimationKey((k) => k + 1);
+                          }}
+                          className="accent-amber-300"
+                        />
+                        <span>Gồm thư mục Kịch bản</span>
+                      </label>
 
-              <button
-                type="button"
-                disabled={effectiveUnusedPlan.totalUnusedCount === 0}
-                onClick={() => {
-                  const csvEsc = (val: string | number) => {
-                    const s = String(val ?? '');
-                    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-                  };
-                  const header = [
-                    'Nhóm Thư mục Cha',
-                    'Thư mục Đề xuất',
-                    'Tên File Video',
-                    'Đường dẫn hiện tại',
-                    'Thời lượng',
-                    'Dung lượng',
-                    'Lý do chia nhóm',
-                    'Tái sử dụng cho',
-                  ];
-                  const rows: string[] = [];
-                  for (const bucket of effectiveUnusedPlan.buckets) {
-                    for (const vidId of bucket.videoIds) {
-                      const v = videoMap.get(vidId);
-                      if (!v) continue;
-                      rows.push(
-                        [
-                          bucket.parentGroup,
-                          bucket.folderName,
-                          v.filename,
-                          v.localDiskPath || v.relativePath || v.videoAnalysis?.mainCategory || 'Kho mẫu',
-                          formatTimecode(v.metadata.durationSec),
-                          formatFileSize(v.metadata.sizeBytes),
-                          bucket.reason,
-                          bucket.reusableFor,
-                        ]
-                          .map(csvEsc)
-                          .join(','),
-                      );
-                    }
-                  }
-                  const csv = '\uFEFF' + [header.map(csvEsc).join(','), ...rows].join('\r\n');
-                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = 'so_do_chia_thu_muc_source_du.csv';
-                  document.body.appendChild(a);
-                  a.click();
-                  document.body.removeChild(a);
-                  URL.revokeObjectURL(url);
-                }}
-                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                <span>.CSV</span>
-              </button>
-            </div>
-          </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllBucketsDetail((prev) => !prev)}
+                        className="lux-btn-ghost rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 hover:text-amber-100 whitespace-nowrap"
+                      >
+                        {showAllBucketsDetail ? 'Thu gọn danh sách' : 'Mở tất cả danh sách'}
+                      </button>
 
-          {folderPlanNotice && (
-            <div className="lux-glass-subtle flex items-center gap-2 rounded-xl border-emerald-400/30 px-4 py-2.5 text-xs text-emerald-200">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" strokeWidth={1.5} aria-hidden="true" />
-              <span>{folderPlanNotice}</span>
-            </div>
-          )}
-
-          {effectiveUnusedPlan.buckets.length === 0 ? (
-            <div className="lux-glass rounded-2xl py-12 text-center text-xs text-slate-400">
-              Toàn bộ video hiện tại đều đang được sử dụng trong kịch bản.
-            </div>
-          ) : (
-            <div className="space-y-6">
-              {Array.from(
-                effectiveUnusedPlan.buckets.reduce((groups, bucket) => {
-                  const arr = groups.get(bucket.parentGroup) ?? [];
-                  arr.push(bucket);
-                  groups.set(bucket.parentGroup, arr);
-                  return groups;
-                }, new Map<string, UnusedFolderBucket[]>()),
-              ).map(([parentGroup, groupBuckets]) => (
-                <div key={parentGroup} className="space-y-3.5">
-                  <div className="flex items-center justify-between border-b border-amber-200/[0.08] pb-2.5">
-                    <span className="text-xs font-medium text-amber-100/90">
-                      {parentGroup}
-                    </span>
-                    <span className="text-xs text-slate-400 tabular-nums">
-                      {groupBuckets.length} thư mục ·{' '}
-                      {groupBuckets.reduce((sum, b) => sum + b.videoIds.length, 0)} clip
-                    </span>
+                      <button
+                        type="button"
+                        disabled={effectiveUnusedPlan.buckets.length === 0}
+                        onClick={() => {
+                          const csvEsc = (val: string | number) => {
+                            const s = String(val ?? '');
+                            return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+                          };
+                          const header = [
+                            'Nhóm Thư mục Cha',
+                            'Thư mục Đề xuất',
+                            'Tên File Video',
+                            'Đường dẫn hiện tại',
+                            'Thời lượng',
+                            'Dung lượng',
+                            'Lý do chia nhóm',
+                            'Tái sử dụng cho',
+                          ];
+                          const rows: string[] = [];
+                          for (const bucket of effectiveUnusedPlan.buckets) {
+                            for (const vidId of bucket.videoIds) {
+                              const v = videoMap.get(vidId);
+                              if (!v) continue;
+                              rows.push(
+                                [
+                                  bucket.parentGroup,
+                                  bucket.folderName,
+                                  v.filename,
+                                  v.localDiskPath || v.relativePath || v.videoAnalysis?.mainCategory || 'Chưa phân loại',
+                                  formatTimecode(v.metadata.durationSec),
+                                  formatFileSize(v.metadata.sizeBytes),
+                                  bucket.reason,
+                                  bucket.reusableFor,
+                                ]
+                                  .map(csvEsc)
+                                  .join(','),
+                              );
+                            }
+                          }
+                          const csv = '\uFEFF' + [header.map(csvEsc).join(','), ...rows].join('\r\n');
+                          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = 'so_do_chia_thu_muc_source.csv';
+                          document.body.appendChild(a);
+                          a.click();
+                          document.body.removeChild(a);
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Download className="h-3.5 w-3.5 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
+                        <span>.CSV</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-                    {groupBuckets.map((bucket) => {
-                      const bucketVideos = bucket.videoIds
-                        .map((id) => videoMap.get(id))
-                        .filter((v): v is VideoAsset => Boolean(v));
-                      const totalDuration = bucketVideos.reduce(
-                        (s, v) => s + v.metadata.durationSec,
-                        0,
-                      );
-                      const totalBytes = bucketVideos.reduce(
-                        (s, v) => s + v.metadata.sizeBytes,
-                        0,
-                      );
-
-                      return (
-                        <article
-                          key={bucket.id}
-                          className="lux-glass rounded-2xl p-6 space-y-4"
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-200/[0.08] pb-3.5">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <FolderOpen className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
-                                <h3 className="truncate text-xs font-semibold text-amber-50">
-                                  {bucket.folderName}
-                                </h3>
+                  {/* 3 khối trực quan kết nối luồng Source -> Kịch bản -> Thư mục dư */}
+                  <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-[1fr_auto_1.15fr_auto_1fr]">
+                    {/* Bước 1: Kho Source gốc */}
+                    <div className="rounded-xl border border-white/[0.07] bg-[#060812]/70 p-4 flex flex-col justify-between gap-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400">
+                          Nguồn đầu vào
+                        </span>
+                        <span className="text-xs font-semibold text-amber-100 tabular-nums whitespace-nowrap">
+                          {poolVideos.length.toLocaleString('vi-VN')} video
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {poolVideos.slice(0, 4).map((v) => (
+                          <div
+                            key={v.id}
+                            className="relative aspect-video overflow-hidden rounded-md border border-white/[0.08] bg-[#080A16]"
+                          >
+                            {v.thumbnailUrl ? (
+                              <img
+                                src={v.thumbnailUrl}
+                                alt={v.filename}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-slate-600">
+                                <Film className="h-3 w-3" strokeWidth={1.5} />
                               </div>
-                              <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                                {bucket.reusableFor}
-                              </p>
-                            </div>
-
-                            <div className="shrink-0 text-right text-xs text-slate-400 tabular-nums">
-                              <div className="font-semibold text-amber-200">
-                                {bucketVideos.length} clip
-                              </div>
-                              <div className="text-[11px]">
-                                {formatTimecode(totalDuration)} · {formatFileSize(totalBytes)}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="divide-y divide-amber-200/[0.06] max-h-72 overflow-y-auto pr-1">
-                            {(expandedBucketIds.has(bucket.id)
-                              ? bucketVideos
-                              : bucketVideos.slice(0, 10)
-                            ).map((vid) => (
-                              <div
-                                key={vid.id}
-                                className="flex items-center justify-between gap-3 py-2.5"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenVideo(vid.id)}
-                                  className="flex min-w-0 flex-1 items-center gap-3 text-left group"
-                                >
-                                  <div className="w-20 shrink-0">
-                                    <MediaThumbnail
-                                      src={vid.thumbnailUrl}
-                                      alt={vid.filename}
-                                      durationSec={vid.metadata.durationSec}
-                                    />
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="truncate text-xs font-medium text-slate-100 group-hover:text-amber-200 transition-colors">
-                                      {vid.filename}
-                                    </div>
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                                      <StatusText status={vid.reviewStatus} compact />
-                                      <span>·</span>
-                                      <span className="truncate">
-                                        {vid.videoAnalysis?.mainCategory || 'Chưa phân loại'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                </button>
-
-                                <select
-                                  aria-label={`Đổi thư mục cho ${vid.filename}`}
-                                  value={bucket.id}
-                                  onChange={(e) => {
-                                    const targetBucketId = e.target.value;
-                                    if (!effectiveUnusedPlan || targetBucketId === bucket.id) return;
-                                    const nextBuckets = effectiveUnusedPlan.buckets.map((b) => {
-                                      if (b.id === bucket.id) {
-                                        return {
-                                          ...b,
-                                          videoIds: b.videoIds.filter((id) => id !== vid.id),
-                                        };
-                                      }
-                                      if (b.id === targetBucketId) {
-                                        return {
-                                          ...b,
-                                          videoIds: [...b.videoIds, vid.id],
-                                        };
-                                      }
-                                      return b;
-                                    });
-                                    setAiUnusedPlan({
-                                      ...effectiveUnusedPlan,
-                                      buckets: nextBuckets.filter((b) => b.videoIds.length > 0),
-                                    });
-                                  }}
-                                  className="lux-input max-w-[140px] rounded-lg px-2 py-1 text-[11px] text-slate-300"
-                                >
-                                  {effectiveUnusedPlan.buckets.map((opt) => (
-                                    <option key={opt.id} value={opt.id}>
-                                      → {opt.folderName}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            ))}
-                            {bucketVideos.length > 10 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setExpandedBucketIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(bucket.id)) {
-                                      next.delete(bucket.id);
-                                    } else {
-                                      next.add(bucket.id);
-                                    }
-                                    return next;
-                                  });
-                                }}
-                                className="w-full py-2.5 text-xs font-medium text-amber-200 hover:text-amber-100 tabular-nums"
-                              >
-                                {expandedBucketIds.has(bucket.id)
-                                  ? 'Thu gọn'
-                                  : `Xem thêm +${bucketVideos.length - 10} clip`}
-                              </button>
                             )}
                           </div>
-                        </article>
-                      );
-                    })}
+                        ))}
+                      </div>
+                      <div className="text-[11px] text-slate-400 tabular-nums">
+                        {poolVideos.filter((v) => v.segments.length > 0).length} video đã tách phân cảnh
+                      </div>
+                    </div>
+
+                    {/* Mũi tên 1 */}
+                    <div className="flex items-center justify-center lg:flex-col gap-1 py-1 text-amber-300/70">
+                      <ArrowRight className="h-4 w-4 rotate-90 lg:rotate-0" strokeWidth={1.75} aria-hidden="true" />
+                      <span className="text-[10px] uppercase tracking-[0.12em] text-slate-500">Khớp</span>
+                    </div>
+
+                    {/* Bước 2: Phân vào Thư mục Kịch bản */}
+                    <div className="rounded-xl border border-amber-300/30 bg-amber-300/[0.05] p-4 flex flex-col justify-between gap-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-amber-200/90">
+                          Chia vào Kịch bản
+                        </span>
+                        <span className="text-xs font-semibold text-amber-200 tabular-nums whitespace-nowrap">
+                          {matchedSourceVideos.length} video → {effectiveTargetScripts.length} KB
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {matchedSourceVideos.length === 0 ? (
+                          <div className="col-span-4 py-3 text-center text-[11px] text-slate-500">
+                            Chưa có video khớp
+                          </div>
+                        ) : (
+                          matchedSourceVideos.slice(0, 4).map((v) => (
+                            <div
+                              key={v.id}
+                              className="relative aspect-video overflow-hidden rounded-md border border-amber-300/25 bg-[#080A16]"
+                            >
+                              {v.thumbnailUrl ? (
+                                <img
+                                  src={v.thumbnailUrl}
+                                  alt={v.filename}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-slate-600">
+                                  <Film className="h-3 w-3" strokeWidth={1.5} />
+                                </div>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <div className="text-[11px] text-amber-100/80 tabular-nums">
+                        {includeMatchedInPlan
+                          ? `${matchedBuckets.length} thư mục · ${totalMatchedClips} lượt cắt cảnh`
+                          : 'Đang ẩn thư mục từng kịch bản'}
+                      </div>
+                    </div>
+
+                    {/* Mũi tên 2 */}
+                    <div className="flex items-center justify-center lg:flex-col gap-1 py-1 text-slate-400">
+                      <ArrowRight className="h-4 w-4 rotate-90 lg:rotate-0" strokeWidth={1.5} aria-hidden="true" />
+                      <span className="text-[10px] uppercase tracking-[0.12em] text-slate-500">Tách dư</span>
+                    </div>
+
+                    {/* Bước 3: Source dư Tái sử dụng */}
+                    <div className="rounded-xl border border-white/[0.07] bg-[#060812]/70 p-4 flex flex-col justify-between gap-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400">
+                          Kho Source dư
+                        </span>
+                        <span className="text-xs font-semibold text-amber-100 tabular-nums whitespace-nowrap">
+                          {effectiveUnusedPlan.totalUnusedCount} video → {unusedBuckets.length} thư mục
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {unusedSourceVideos.length === 0 ? (
+                          <div className="col-span-4 py-3 text-center text-[11px] text-slate-500">
+                            Không dư video
+                          </div>
+                        ) : (
+                          unusedSourceVideos.slice(0, 4).map((v) => (
+                            <div
+                              key={v.id}
+                              className="relative aspect-video overflow-hidden rounded-md border border-white/[0.08] bg-[#080A16]"
+                            >
+                              {v.thumbnailUrl ? (
+                                <img
+                                  src={v.thumbnailUrl}
+                                  alt={v.filename}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-slate-600">
+                                  <Film className="h-3 w-3" strokeWidth={1.5} />
+                                </div>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-400">
+                        {unusedBuckets.length > 0
+                          ? unusedBuckets.map((b) => b.folderName).join(' · ')
+                          : 'Toàn bộ source đã được dùng'}
+                      </div>
+                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
+
+                {effectiveUnusedPlan.buckets.length === 0 ? (
+                  <div className="lux-glass rounded-2xl py-12 text-center text-xs text-slate-400">
+                    Toàn bộ video hiện tại đều đang được sử dụng trong kịch bản.
+                  </div>
+                ) : !showAllBucketsDetail ? (
+                  <>
+                    {/* Lưới các thư mục trực quan gọn chữ — ưu tiên mã KB, tiêu đề chính & ảnh */}
+                    <div className="space-y-7">
+                      {groupedBuckets.map(([parentGroup, groupBuckets]) => (
+                        <div key={parentGroup} className="space-y-3.5">
+                          <div className="flex items-center justify-between border-b border-white/[0.06] pb-2.5 text-xs">
+                            <span className="font-medium text-amber-100">{parentGroup}</span>
+                            <span className="text-slate-400 tabular-nums whitespace-nowrap">
+                              {groupBuckets.length} thư mục
+                              <span className="mx-2 text-slate-600" aria-hidden="true">/</span>
+                              {groupBuckets.reduce((sum, b) => sum + b.videoIds.length, 0)} clip
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                            {groupBuckets.map((bucket, bucketIdx) => {
+                              const bucketVideos = bucket.videoIds
+                                .map((id) => videoMap.get(id))
+                                .filter((v): v is VideoAsset => Boolean(v));
+                              const isSelected = activeBucket?.id === bucket.id;
+                              const totalDuration = bucketVideos.reduce(
+                                (s, v) => s + v.metadata.durationSec,
+                                0,
+                              );
+                              const isScriptBucket = bucket.id.startsWith('ufb_script_');
+                              const kbMatch = bucket.folderName.match(/^(KB\d+)_(.+)$/i);
+                              const kbCode = kbMatch ? kbMatch[1].toUpperCase() : null;
+                              const displayTitle = kbMatch ? kbMatch[2] : bucket.folderName;
+
+                              return (
+                                <motion.button
+                                  key={`${stageAnimationKey}-${bucket.id}`}
+                                  type="button"
+                                  onClick={() => setSelectedBucketId(bucket.id)}
+                                  initial={
+                                    prefersReducedMotion
+                                      ? false
+                                      : { opacity: 0, y: 8 }
+                                  }
+                                  animate={{ opacity: 1, y: 0 }}
+                                  transition={{
+                                    duration: 0.32,
+                                    delay: Math.min(bucketIdx, 8) * 0.035,
+                                    ease: [0.16, 1, 0.3, 1],
+                                  }}
+                                  className={`group flex flex-col justify-between gap-3.5 rounded-2xl border p-4 text-left transition-all duration-200 ${
+                                    isSelected
+                                      ? 'border-amber-300/50 bg-[#0A0C16]/85 backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(253,230,138,0.18),0_16px_40px_-20px_rgba(245,158,11,0.22)]'
+                                      : 'lux-glass hover:border-amber-200/25'
+                                  }`}
+                                >
+                                  <div className="space-y-3">
+                                    {/* Dòng 1: Mã KB hoặc Icon thư mục + Số clip & Thời lượng */}
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <FolderOpen
+                                          className={`h-3.5 w-3.5 shrink-0 ${
+                                            isSelected ? 'text-amber-300' : 'text-amber-300/75 group-hover:text-amber-300'
+                                          }`}
+                                          strokeWidth={1.5}
+                                          aria-hidden="true"
+                                        />
+                                        {kbCode && (
+                                          <span className="text-[11px] font-semibold tracking-wide text-amber-300 tabular-nums">
+                                            {kbCode}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <span className="shrink-0 text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                                        <span className="font-semibold text-amber-200">{bucketVideos.length}</span> clip
+                                        <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                                        <span>{formatTimecode(totalDuration)}</span>
+                                      </span>
+                                    </div>
+
+                                    {/* Dòng 2: Tiêu đề chính ngắn gọn, không lặp */}
+                                    <div className="line-clamp-2 text-[13px] font-medium leading-snug text-amber-50 group-hover:text-amber-100 transition-colors">
+                                      {displayTitle}
+                                    </div>
+
+                                    {/* Dải 4 khung hình 16:9 trực quan trong thư mục */}
+                                    <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-[#05060D]/75 p-1.5 border border-white/[0.04]">
+                                      {bucketVideos.length === 0 ? (
+                                        <div className="col-span-4 py-3 text-center text-[10px] text-slate-500">
+                                          Thư mục trống
+                                        </div>
+                                      ) : (
+                                        bucketVideos.slice(0, 4).map((vid, thumbIdx) => (
+                                          <motion.div
+                                            key={vid.id}
+                                            initial={
+                                              prefersReducedMotion
+                                                ? false
+                                                : { scale: 0.72, y: -10, opacity: 0 }
+                                            }
+                                            animate={{ scale: 1, y: 0, opacity: 1 }}
+                                            transition={{
+                                              type: 'spring',
+                                              stiffness: 340,
+                                              damping: 24,
+                                              delay: Math.min(bucketIdx, 8) * 0.03 + thumbIdx * 0.04,
+                                            }}
+                                            className="relative aspect-video overflow-hidden rounded-md border border-white/[0.08] bg-[#07091A]"
+                                          >
+                                            {vid.thumbnailUrl ? (
+                                              <img
+                                                src={vid.thumbnailUrl}
+                                                alt={vid.filename}
+                                                referrerPolicy="no-referrer"
+                                                className="h-full w-full object-cover"
+                                              />
+                                            ) : (
+                                              <div className="flex h-full w-full items-center justify-center text-slate-600">
+                                                <Film className="h-2.5 w-2.5" strokeWidth={1.5} />
+                                              </div>
+                                            )}
+                                          </motion.div>
+                                        ))
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {!isScriptBucket && bucket.reusableFor && (
+                                    <div className="truncate border-t border-white/[0.06] pt-2 text-[11px] text-slate-400">
+                                      {bucket.reusableFor}
+                                    </div>
+                                  )}
+                                </motion.button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Chi tiết thư mục đang chọn ngay phía dưới */}
+                    {activeBucket && (
+                      <article className="lux-glass rounded-2xl p-6 lg:p-7 space-y-5">
+                        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.06] pb-4">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-2.5">
+                              <FolderOpen className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                              <h3 className="font-display text-xl font-medium text-amber-50">
+                                {activeBucket.folderName}
+                              </h3>
+                            </div>
+                            <p className="text-xs leading-relaxed text-slate-400">
+                              {activeBucket.reusableFor}
+                              {activeBucket.reason ? ` — ${activeBucket.reason}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="shrink-0 text-right text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-amber-200">
+                              {activeBucketVideos.length} clip
+                            </div>
+                            <div className="text-[11px]">
+                              {formatTimecode(
+                                activeBucketVideos.reduce((s, v) => s + v.metadata.durationSec, 0),
+                              )}{' '}
+                              <span className="text-slate-600" aria-hidden="true">/</span>{' '}
+                              {formatFileSize(
+                                activeBucketVideos.reduce((s, v) => s + v.metadata.sizeBytes, 0),
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="divide-y divide-white/[0.06]">
+                          {(expandedBucketIds.has(activeBucket.id)
+                            ? activeBucketVideos
+                            : activeBucketVideos.slice(0, 12)
+                          ).map((vid) => (
+                            <div
+                              key={vid.id}
+                              className="flex items-center justify-between gap-4 py-3"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onOpenVideo(vid.id)}
+                                className="flex min-w-0 flex-1 items-center gap-3.5 text-left group"
+                              >
+                                <div className="w-24 shrink-0">
+                                  <MediaThumbnail
+                                    src={vid.thumbnailUrl}
+                                    alt={vid.filename}
+                                    durationSec={vid.metadata.durationSec}
+                                  />
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="truncate text-xs font-medium text-slate-100 group-hover:text-amber-200 transition-colors">
+                                    {vid.filename}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                                    <StatusText status={vid.reviewStatus} compact />
+                                    <span className="text-slate-600" aria-hidden="true">/</span>
+                                    <span className="truncate">
+                                      {vid.videoAnalysis?.mainCategory || 'Chưa phân loại'}
+                                    </span>
+                                  </div>
+                                </div>
+                              </button>
+
+                              <LuxSelect
+                                compact
+                                ariaLabel={`Đổi thư mục cho ${vid.filename}`}
+                                value={activeBucket.id}
+                                className="w-44 shrink-0"
+                                menuClassName="right-0 left-auto w-56"
+                                onChange={(targetBucketId) => {
+                                  if (!effectiveUnusedPlan || targetBucketId === activeBucket.id) return;
+                                  const nextBuckets = effectiveUnusedPlan.buckets.map((b) => {
+                                    if (b.id === activeBucket.id) {
+                                      return {
+                                        ...b,
+                                        videoIds: b.videoIds.filter((id) => id !== vid.id),
+                                      };
+                                    }
+                                    if (b.id === targetBucketId) {
+                                      return {
+                                        ...b,
+                                        videoIds: [...b.videoIds, vid.id],
+                                      };
+                                    }
+                                    return b;
+                                  });
+                                  setAiUnusedPlan({
+                                    ...effectiveUnusedPlan,
+                                    buckets: nextBuckets.filter((b) => b.videoIds.length > 0),
+                                  });
+                                }}
+                                options={effectiveUnusedPlan.buckets.map((opt) => ({
+                                  value: opt.id,
+                                  label: `→ ${opt.folderName}`,
+                                }))}
+                              />
+                            </div>
+                          ))}
+
+                          {activeBucketVideos.length > 12 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedBucketIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(activeBucket.id)) {
+                                    next.delete(activeBucket.id);
+                                  } else {
+                                    next.add(activeBucket.id);
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className="w-full py-3 text-xs font-medium text-amber-200 hover:text-amber-100 tabular-nums"
+                            >
+                              {expandedBucketIds.has(activeBucket.id)
+                                ? 'Thu gọn'
+                                : `Xem thêm +${activeBucketVideos.length - 12} clip`}
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    )}
+                  </>
+                ) : (
+                  <div className="space-y-6">
+                    {groupedBuckets.map(([parentGroup, groupBuckets]) => (
+                      <div key={parentGroup} className="space-y-3.5">
+                        <div className="flex items-center justify-between border-b border-white/[0.06] pb-2.5 text-xs">
+                          <span className="font-medium text-amber-100/90">
+                            {parentGroup}
+                          </span>
+                          <span className="text-slate-400 tabular-nums whitespace-nowrap">
+                            {groupBuckets.length} thư mục
+                            <span className="mx-2 text-slate-600" aria-hidden="true">/</span>
+                            {groupBuckets.reduce((sum, b) => sum + b.videoIds.length, 0)} clip
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                          {groupBuckets.map((bucket) => {
+                            const bucketVideos = bucket.videoIds
+                              .map((id) => videoMap.get(id))
+                              .filter((v): v is VideoAsset => Boolean(v));
+                            const totalDuration = bucketVideos.reduce(
+                              (s, v) => s + v.metadata.durationSec,
+                              0,
+                            );
+                            const totalBytes = bucketVideos.reduce(
+                              (s, v) => s + v.metadata.sizeBytes,
+                              0,
+                            );
+
+                            return (
+                              <article
+                                key={bucket.id}
+                                className="lux-glass rounded-2xl p-6 space-y-4"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] pb-3.5">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2">
+                                      <FolderOpen className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                                      <h3 className="text-xs font-semibold leading-snug text-amber-50">
+                                        {bucket.folderName}
+                                      </h3>
+                                    </div>
+                                    <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                                      {bucket.reusableFor}
+                                    </p>
+                                  </div>
+
+                                  <div className="shrink-0 text-right text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                                    <div className="font-semibold text-amber-200">
+                                      {bucketVideos.length} clip
+                                    </div>
+                                    <div className="text-[11px]">
+                                      {formatTimecode(totalDuration)} / {formatFileSize(totalBytes)}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div
+                                  className={`divide-y divide-white/[0.06] ${
+                                    expandedBucketIds.has(bucket.id)
+                                      ? 'max-h-96 overflow-y-auto pr-1'
+                                      : 'overflow-visible'
+                                  }`}
+                                >
+                                  {(expandedBucketIds.has(bucket.id)
+                                    ? bucketVideos
+                                    : bucketVideos.slice(0, 10)
+                                  ).map((vid) => (
+                                    <div
+                                      key={vid.id}
+                                      className="flex items-center justify-between gap-3 py-2.5"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenVideo(vid.id)}
+                                        className="flex min-w-0 flex-1 items-center gap-3 text-left group"
+                                      >
+                                        <div className="w-20 shrink-0">
+                                          <MediaThumbnail
+                                            src={vid.thumbnailUrl}
+                                            alt={vid.filename}
+                                            durationSec={vid.metadata.durationSec}
+                                          />
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          <div className="truncate text-xs font-medium text-slate-100 group-hover:text-amber-200 transition-colors">
+                                            {vid.filename}
+                                          </div>
+                                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                                            <StatusText status={vid.reviewStatus} compact />
+                                            <span className="text-slate-600" aria-hidden="true">/</span>
+                                            <span className="truncate">
+                                              {vid.videoAnalysis?.mainCategory || 'Chưa phân loại'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      </button>
+
+                                      <LuxSelect
+                                        compact
+                                        ariaLabel={`Đổi thư mục cho ${vid.filename}`}
+                                        value={bucket.id}
+                                        className="w-40 shrink-0"
+                                        menuClassName="right-0 left-auto w-56"
+                                        onChange={(targetBucketId) => {
+                                          if (!effectiveUnusedPlan || targetBucketId === bucket.id) return;
+                                          const nextBuckets = effectiveUnusedPlan.buckets.map((b) => {
+                                            if (b.id === bucket.id) {
+                                              return {
+                                                ...b,
+                                                videoIds: b.videoIds.filter((id) => id !== vid.id),
+                                              };
+                                            }
+                                            if (b.id === targetBucketId) {
+                                              return {
+                                                ...b,
+                                                videoIds: [...b.videoIds, vid.id],
+                                              };
+                                            }
+                                            return b;
+                                          });
+                                          setAiUnusedPlan({
+                                            ...effectiveUnusedPlan,
+                                            buckets: nextBuckets.filter((b) => b.videoIds.length > 0),
+                                          });
+                                        }}
+                                        options={effectiveUnusedPlan.buckets.map((opt) => ({
+                                          value: opt.id,
+                                          label: `→ ${opt.folderName}`,
+                                        }))}
+                                      />
+                                    </div>
+                                  ))}
+                                  {bucketVideos.length > 10 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExpandedBucketIds((prev) => {
+                                          const next = new Set(prev);
+                                          if (next.has(bucket.id)) {
+                                            next.delete(bucket.id);
+                                          } else {
+                                            next.add(bucket.id);
+                                          }
+                                          return next;
+                                        });
+                                      }}
+                                      className="w-full py-2.5 text-xs font-medium text-amber-200 hover:text-amber-100 tabular-nums"
+                                    >
+                                      {expandedBucketIds.has(bucket.id)
+                                        ? 'Thu gọn'
+                                        : `Xem thêm +${bucketVideos.length - 10} clip`}
+                                    </button>
+                                  )}
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </section>
       ) : searchMode === 'videos' ? (
-        pagedVideos.length === 0 ? (
+        videos.length === 0 ? (
+          <div className="lux-glass rounded-2xl px-6 py-14 text-center space-y-5">
+            <FolderKey className="mx-auto h-9 w-9 text-amber-300/90" strokeWidth={1.4} aria-hidden="true" />
+            <div className="mx-auto max-w-lg space-y-1.5">
+              <div className="font-display text-xl font-medium text-amber-50">
+                Kho Source chưa có video nào
+              </div>
+              <p className="text-xs leading-relaxed text-slate-400">
+                Cấp quyền cho trình duyệt đọc thư mục video trên máy tính của bạn hoặc kiểm tra kết nối máy chủ cục bộ để nạp source thật vào hệ thống.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => {
+                  if (onRequestBrowserFolderAccess) {
+                    void onRequestBrowserFolderAccess();
+                  } else {
+                    folderInputRef.current?.click();
+                  }
+                }}
+                className="lux-btn-gold inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs disabled:opacity-60"
+              >
+                <FolderUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Cấp quyền &amp; Chọn Thư mục trên Máy</span>
+              </button>
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-slate-200"
+              >
+                <Upload className="h-3.5 w-3.5 text-amber-300/90" strokeWidth={1.5} />
+                <span>Chọn từng tệp Video</span>
+              </button>
+              {onOpenPermissionModal && (
+                <button
+                  type="button"
+                  onClick={onOpenPermissionModal}
+                  className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-amber-200"
+                >
+                  <HardDrive className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Kiểm tra Quyền Máy chủ Local</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : pagedVideos.length === 0 ? (
           <div className="lux-glass rounded-2xl py-14 text-center">
             <Film className="mx-auto h-8 w-8 text-slate-500" strokeWidth={1.5} aria-hidden="true" />
             <div className="mt-3 text-sm font-medium text-slate-200">
@@ -1645,7 +2082,7 @@ export function SourceLibraryView({
                       {v.segments.length > 0 && (
                         <button
                           type="button"
-                          title="Xem mô phỏng chia thư mục"
+                          title="Xem sơ đồ chia phân cảnh"
                           onClick={() => onOpenFolderStage(v.id)}
                           className="inline-flex items-center gap-1 text-xs font-medium text-amber-200/90 hover:text-amber-100 whitespace-nowrap"
                         >
@@ -1722,7 +2159,11 @@ export function SourceLibraryView({
                         </div>
                       </td>
                       <td className="px-4 py-3 text-slate-300">
-                        {v.origin === 'uploaded' ? 'Từ máy' : 'Kho mẫu'}
+                        {v.accessMode === 'local-disk-path'
+                          ? 'Ổ đĩa cục bộ'
+                          : v.accessMode === 'browser-folder-link'
+                            ? 'Liên kết thư mục'
+                            : 'Từ máy'}
                       </td>
                       <td className="px-4 py-3 text-slate-300">
                         {v.videoAnalysis?.mainCategory || '—'}

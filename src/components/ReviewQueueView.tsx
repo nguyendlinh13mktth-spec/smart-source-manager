@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  CheckSquare,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -12,6 +13,7 @@ import {
   FolderOpen,
   Play,
   Search,
+  Square,
   X,
   XCircle,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import { generateCutListCsv, sanitizeAsciiSlug, triggerTextOrBlobDownload } from
 import { REVIEW_STATUS_LABELS } from '../utils/libraryMetrics';
 import { formatScriptGroupSheetName } from '../utils/scriptSourceLabel';
 import { EditPackageModal } from './EditPackageModal';
+import { LuxSelect } from './LuxSelect';
 import { MediaThumbnail } from './MediaThumbnail';
 import { StatusText } from './StatusText';
 
@@ -34,6 +37,7 @@ interface ReviewQueueViewProps {
   videos: VideoAsset[];
   scripts: VideoScriptProject[];
   selectedScriptId: string | null;
+  initialSection?: 'finalize_export' | 'manual_review' | 'review_clips';
   onSelectScript: (id: string) => void;
   onUpdateScript: (scriptId: string, patch: Partial<VideoScriptProject>) => Promise<void>;
   onUpdateStatus: (videoId: string, status: ReviewStatus) => Promise<void>;
@@ -54,13 +58,14 @@ const SOURCE_TYPE_LABELS: Record<VideoScriptProject['sourceType'], string> = {
   'google-sheet-link': 'Link Sheets / Drive',
   'pasted-table': 'Dán bảng trực tiếp',
   'csv-upload': 'Tải tệp CSV/TSV',
-  'sample-template': 'Kịch bản mẫu',
+  'sample-template': 'Kịch bản nhập thủ công',
 };
 
 export function ReviewQueueView({
   videos,
   scripts,
   selectedScriptId,
+  initialSection,
   onSelectScript,
   onUpdateScript,
   onUpdateStatus,
@@ -82,11 +87,19 @@ export function ReviewQueueView({
     return map;
   }, [videos]);
 
-  const [stepSection, setStepSection] = useState<'review_clips' | 'finalize_export'>(() =>
-    scripts.length > 0 ? 'finalize_export' : 'review_clips',
+  const [stepSection, setStepSection] = useState<'finalize_export' | 'manual_review' | 'review_clips'>(() =>
+    initialSection ?? (scripts.length > 0 ? 'finalize_export' : 'review_clips'),
   );
+
+  useEffect(() => {
+    if (initialSection) {
+      setStepSection(initialSection);
+    }
+  }, [initialSection]);
   const [activeTab, setActiveTab] = useState<ReviewStatus | 'all'>('needs_review');
-  const [viewScope, setViewScope] = useState<'single' | 'all'>('single');
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    selectedScriptId ? [selectedScriptId] : scripts[0] ? [scripts[0].id] : [],
+  );
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [pickerTarget, setPickerTarget] = useState<{ scriptId: string; sceneId: string } | null>(
     null,
@@ -101,6 +114,30 @@ export function ReviewQueueView({
     if (scripts.length === 0) return null;
     return scripts.find((s) => s.id === selectedScriptId) ?? scripts[0];
   }, [scripts, selectedScriptId]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      const validSet = new Set(scripts.map((s) => s.id));
+      const kept = prev.filter((id) => validSet.has(id));
+      if (kept.length > 0) return kept;
+      if (selectedScriptId && validSet.has(selectedScriptId)) return [selectedScriptId];
+      return scripts[0] ? [scripts[0].id] : [];
+    });
+  }, [scripts, selectedScriptId]);
+
+  const toggleSelectScript = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const allSelected = scripts.length > 0 && selectedIds.length === scripts.length;
+
+  const visibleScripts = useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const idSet = new Set(selectedIds);
+    return scripts.filter((s) => idSet.has(s.id));
+  }, [scripts, selectedIds]);
 
   const exportModalScript = useMemo(() => {
     if (!exportScriptId) return null;
@@ -148,6 +185,22 @@ export function ReviewQueueView({
 
   const videoMap = useMemo(() => new Map(videos.map((v) => [v.id, v])), [videos]);
 
+  const manualReviewItems = useMemo(() => {
+    const items: Array<{
+      script: VideoScriptProject;
+      scriptIndex: number;
+      scene: ScriptSceneRow;
+    }> = [];
+    scripts.forEach((sc, idx) => {
+      for (const scene of sc.scenes) {
+        if (scene.needsManualReview) {
+          items.push({ script: sc, scriptIndex: idx, scene });
+        }
+      }
+    });
+    return items;
+  }, [scripts]);
+
   const queueItems = useMemo(() => {
     return videos.filter((v) =>
       activeTab === 'all' ? true : v.reviewStatus === activeTab,
@@ -171,7 +224,6 @@ export function ReviewQueueView({
   const filteredPickerVideos = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
     return videos
-      .filter((v) => !v.isScaleArchive || q.length > 0)
       .filter((v) => {
         if (pickerCategory !== 'all' && v.videoAnalysis?.mainCategory !== pickerCategory) {
           return false;
@@ -242,12 +294,12 @@ export function ReviewQueueView({
     );
   };
 
-  const handleConfirmAllScriptsMatched = async () => {
-    if (scripts.length === 0) return;
+  const handleConfirmSelectedScriptsMatched = async (targetScripts: VideoScriptProject[]) => {
+    if (targetScripts.length === 0) return;
     setIsBulkConfirming(true);
     try {
       let confirmedCount = 0;
-      for (const sc of scripts) {
+      for (const sc of targetScripts) {
         const hasAnyMatched = sc.scenes.some(
           (s) => s.matchedVideoId && videoMap.has(s.matchedVideoId),
         );
@@ -263,10 +315,16 @@ export function ReviewQueueView({
         });
         confirmedCount += 1;
       }
-      setNotice(`Đã chốt Edit hàng loạt cho ${confirmedCount}/${scripts.length} kịch bản có Source.`);
+      setNotice(
+        `Đã chốt Edit hàng loạt cho ${confirmedCount}/${targetScripts.length} kịch bản có Source.`,
+      );
     } finally {
       setIsBulkConfirming(false);
     }
+  };
+
+  const handleConfirmAllScriptsMatched = async () => {
+    await handleConfirmSelectedScriptsMatched(scripts);
   };
 
   const handleSelectPickerAsset = async (video: VideoAsset, segment?: SceneSegment) => {
@@ -278,6 +336,8 @@ export function ReviewQueueView({
       matchReason: segment
         ? `Biên tập viên chọn phân cảnh ${segment.startTimecode}–${segment.endTimecode} (${segment.title})`
         : `Biên tập viên chọn thủ công tệp ${video.filename}`,
+      needsManualReview: false,
+      matchDeviationNote: undefined,
     });
     setPickerTarget(null);
     setPickerQuery('');
@@ -291,17 +351,17 @@ export function ReviewQueueView({
   };
 
   return (
-    <div className="space-y-8">
-      {/* Thanh chuyển 2 chế độ của Bước 03 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-amber-200/[0.1] bg-[#060813]/70 backdrop-blur-md p-1">
+    <div className="space-y-10">
+      {/* Thanh chuyển 2 chế độ của Bước 03 — mở trực tiếp trên nền */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-[#08090F]/70 backdrop-blur-xl p-1">
           <button
             type="button"
             onClick={() => setStepSection('finalize_export')}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
               stepSection === 'finalize_export'
-                ? 'lux-btn-emerald'
-                : 'text-slate-300 hover:text-white'
+                ? 'lux-btn-gold'
+                : 'text-slate-300 hover:text-amber-50'
             }`}
           >
             <Archive className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
@@ -310,8 +370,23 @@ export function ReviewQueueView({
 
           <button
             type="button"
+            onClick={() => setStepSection('manual_review')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-medium transition-all whitespace-nowrap tabular-nums ${
+              stepSection === 'manual_review'
+                ? 'lux-btn-gold'
+                : 'text-amber-200/90 hover:text-amber-50'
+            }`}
+          >
+            {manualReviewItems.length > 0 && stepSection !== 'manual_review' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true" />
+            )}
+            <span>Duyệt chay ngoài ({manualReviewItems.length})</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setStepSection('review_clips')}
-            className={`rounded-lg px-4 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+            className={`rounded-lg px-4 py-1.5 text-xs font-medium transition-all whitespace-nowrap tabular-nums ${
               stepSection === 'review_clips'
                 ? 'lux-btn-gold'
                 : 'text-slate-400 hover:text-amber-100'
@@ -323,15 +398,15 @@ export function ReviewQueueView({
       </div>
 
       {notice && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-950/30 backdrop-blur-xl px-5 py-3 text-xs text-emerald-100">
+        <div className="lux-glass-subtle flex items-center justify-between gap-3 rounded-2xl border-amber-300/25 px-5 py-3.5 text-xs text-amber-100">
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" strokeWidth={1.5} aria-hidden="true" />
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80 shrink-0" aria-hidden="true" />
             <span>{notice}</span>
           </div>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-emerald-300/80 hover:text-white"
+            className="text-slate-400 hover:text-amber-100 transition-colors"
             aria-label="Đóng thông báo"
           >
             <X className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -339,11 +414,196 @@ export function ReviewQueueView({
         </div>
       )}
 
-      {stepSection === 'review_clips' ? (
+      {stepSection === 'manual_review' ? (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
+            <div>
+              <h2 className="font-display text-2xl font-medium text-amber-50">
+                Cảnh lệch kịch bản · Duyệt chay ngoài
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Các cảnh dưới đây có lời thoại hoặc bối cảnh quay thực tế khác quá nhiều (&lt; ngưỡng khớp hiện tại) nên được tách riêng để bạn gắn tay hoặc chốt thủ công.
+              </p>
+            </div>
+            {manualReviewItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setStepSection('finalize_export')}
+                className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-amber-200 whitespace-nowrap"
+              >
+                <span>Sang Chốt &amp; Xuất</span>
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          {manualReviewItems.length === 0 ? (
+            <div className="lux-glass rounded-2xl py-16 text-center space-y-3">
+              <CheckCircle2 className="mx-auto h-7 w-7 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
+              <div className="font-display text-2xl font-medium text-amber-50">
+                Chưa có cảnh nào bị lệch quá ngưỡng
+              </div>
+              <p className="text-xs text-slate-400">
+                Tất cả cảnh đã khớp từ ngưỡng cho phép (~70%) trở lên hoặc chưa chạy đối chiếu kịch bản với kho video.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {manualReviewItems.map(({ script, scriptIndex, scene }) => (
+                <article
+                  key={`${script.id}_${scene.id}`}
+                  className="lux-glass rounded-2xl border-amber-400/35 p-6 lg:p-7 space-y-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <span className="font-semibold text-amber-300 tabular-nums">
+                        KB{String(scriptIndex + 1).padStart(2, '0')} · Cảnh {scene.sceneNumber}
+                      </span>
+                      <span className="text-slate-300 truncate max-w-md">{script.title}</span>
+                      {scene.location && (
+                        <span className="font-medium text-slate-100">· {scene.location}</span>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-2 text-xs text-amber-200 tabular-nums">
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true" />
+                      <span>
+                        {typeof scene.matchConfidence === 'number' && scene.matchConfidence > 0
+                          ? `Ước tính ${Math.round(scene.matchConfidence * 100)}%`
+                          : 'Lệch kịch bản'}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                    <div className="space-y-3 xl:col-span-6 text-xs">
+                      <div>
+                        <div className="text-[11px] font-medium text-slate-400">Cảnh quay &amp; Góc máy</div>
+                        <p className="mt-1 text-slate-100 leading-relaxed">
+                          {scene.visualShot || 'Chưa ghi mô tả cảnh quay.'}
+                        </p>
+                      </div>
+                      <div>
+                        <div className="text-[11px] font-medium text-slate-400">Lời thoại kịch bản</div>
+                        <p className="mt-1 text-slate-300 leading-relaxed">
+                          {scene.dialogue || '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-4 xl:col-span-6 xl:border-l xl:border-white/[0.06] xl:pl-6">
+                      <div className="text-xs leading-relaxed text-amber-100/90">
+                        <span className="text-slate-400">Lý do tách riêng: </span>
+                        {scene.matchDeviationNote ||
+                          scene.matchReason ||
+                          'Thoại hoặc cảnh thực tế khác nhiều so với kịch bản, cần duyệt chay ngoài.'}
+                      </div>
+
+                      {scene.alternativeMatches && scene.alternativeMatches.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="text-[11px] text-slate-400">Ứng viên gần nhất trong kho:</div>
+                          <div className="flex flex-wrap gap-2">
+                            {scene.alternativeMatches.map((alt, i) => {
+                              const altVid = videoMap.get(alt.videoId);
+                              if (!altVid) return null;
+                              const altSeg = alt.segmentId
+                                ? altVid.segments.find((s) => s.id === alt.segmentId)
+                                : undefined;
+                              return (
+                                <button
+                                  key={`${alt.videoId}_${alt.segmentId ?? i}`}
+                                  type="button"
+                                  onClick={() =>
+                                    void patchScene(script.id, scene.id, {
+                                      matchedVideoId: alt.videoId,
+                                      matchedSegmentId: alt.segmentId,
+                                      matchConfidence: alt.score,
+                                      matchReason: alt.reason,
+                                      needsManualReview: false,
+                                      matchDeviationNote: undefined,
+                                    }).then(() => {
+                                      setNotice(
+                                        `Đã gắn "${altVid.filename}" cho Cảnh ${scene.sceneNumber} và đưa về danh sách chính.`,
+                                      );
+                                    })
+                                  }
+                                  className="lux-btn-ghost inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-[11px] text-amber-100 hover:border-amber-300/40"
+                                >
+                                  <span className="max-w-[160px] truncate font-medium">{altVid.filename}</span>
+                                  {altSeg && (
+                                    <span className="text-amber-300 tabular-nums">{altSeg.startTimecode}</span>
+                                  )}
+                                  <span className="text-slate-400 tabular-nums">
+                                    ({Math.round(alt.score * 100)}%)
+                                  </span>
+                                  <span className="text-emerald-300">Gắn nhanh</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        value={noteDrafts[scene.id] ?? ''}
+                        onChange={(e) =>
+                          setNoteDrafts((prev) => ({ ...prev, [scene.id]: e.target.value }))
+                        }
+                        onBlur={() => {
+                          const draft = noteDrafts[scene.id] ?? '';
+                          if (draft !== (scene.editorNote ?? '')) {
+                            void patchScene(script.id, scene.id, { editorNote: draft });
+                          }
+                        }}
+                        placeholder="Ghi chú duyệt chay cho editor (vd: giữ lại câu thoại mới tại bối cảnh)..."
+                        className="lux-input w-full rounded-xl px-3.5 py-2 text-[11px]"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickerTarget({ scriptId: script.id, sceneId: scene.id });
+                            setPickerQuery('');
+                            setPickerCategory('all');
+                          }}
+                          className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium text-amber-200"
+                        >
+                          <Film className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                          <span>Chọn Source thủ công</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void patchScene(script.id, scene.id, {
+                              needsManualReview: false,
+                              matchDeviationNote: undefined,
+                              confirmedForEdit: true,
+                            }).then(() => {
+                              setNotice(
+                                `Đã xác nhận duyệt chay ngoài cho Cảnh ${scene.sceneNumber} (${script.title}).`,
+                              );
+                            })
+                          }
+                          className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs whitespace-nowrap"
+                        >
+                          <Check className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                          <span>Đánh dấu đã duyệt chay</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : stepSection === 'review_clips' ? (
         <>
           {/* Thanh tab trạng thái clip */}
-          <div className="lux-glass flex flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-3.5">
-            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-amber-200/[0.08] bg-[#060813]/70 p-1">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-[#08090F]/70 p-1">
               {QUEUE_TABS.map((tab) => {
                 const count = tab.key === 'all' ? videos.length : counts[tab.key];
                 return (
@@ -353,7 +613,7 @@ export function ReviewQueueView({
                     onClick={() => setActiveTab(tab.key)}
                     className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all whitespace-nowrap tabular-nums ${
                       activeTab === tab.key
-                        ? 'bg-white/[0.1] text-amber-50'
+                        ? 'bg-amber-300/[0.14] text-amber-50'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -367,7 +627,7 @@ export function ReviewQueueView({
               <button
                 type="button"
                 onClick={() => setStepSection('finalize_export')}
-                className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs whitespace-nowrap"
+                className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs whitespace-nowrap"
               >
                 <span>Xong duyệt clip → Chốt &amp; Xuất</span>
                 <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -377,9 +637,9 @@ export function ReviewQueueView({
 
           {/* Danh sách clip cần duyệt */}
           {queueItems.length === 0 ? (
-            <div className="lux-glass rounded-2xl py-16 text-center space-y-3.5">
-              <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-300" strokeWidth={1.5} aria-hidden="true" />
-              <div className="font-display text-xl font-semibold text-amber-50">
+            <div className="lux-glass rounded-2xl py-16 text-center space-y-4">
+              <CheckCircle2 className="mx-auto h-7 w-7 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
+              <div className="font-display text-2xl font-medium text-amber-50">
                 Không có video nào ở mục &quot;{activeTab === 'all' ? 'Tất cả' : REVIEW_STATUS_LABELS[activeTab]}&quot;
               </div>
               <p className="text-xs text-slate-400">
@@ -389,7 +649,7 @@ export function ReviewQueueView({
                 <button
                   type="button"
                   onClick={() => setStepSection('finalize_export')}
-                  className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs"
+                  className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs"
                 >
                   <span>Chốt &amp; Xuất Gói Dựng ngay</span>
                   <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -401,7 +661,7 @@ export function ReviewQueueView({
               {queueItems.slice(0, 40).map((video) => (
                 <article
                   key={video.id}
-                  className="lux-glass rounded-2xl p-6 space-y-4"
+                  className="lux-glass rounded-2xl p-6 lg:p-7 space-y-4"
                 >
                   <div className="flex flex-col gap-6 md:flex-row md:items-start">
                     <div className="w-full shrink-0 md:w-60">
@@ -415,7 +675,7 @@ export function ReviewQueueView({
 
                     <div className="min-w-0 flex-1 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex flex-wrap items-center gap-3">
                           <button
                             type="button"
                             onClick={() => onOpenVideo(video.id)}
@@ -423,7 +683,6 @@ export function ReviewQueueView({
                           >
                             {video.filename}
                           </button>
-                          <span className="text-slate-600" aria-hidden="true">·</span>
                           <StatusText status={video.reviewStatus} compact />
                         </div>
 
@@ -439,13 +698,11 @@ export function ReviewQueueView({
                       </p>
 
                       {video.videoAnalysis && (
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                          <span>Danh mục: {video.videoAnalysis.mainCategory}</span>
-                          <span aria-hidden="true">·</span>
+                        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400">
+                          <span>Danh mục: <span className="text-slate-200">{video.videoAnalysis.mainCategory}</span></span>
                           <span>
-                            Sản phẩm: {video.videoAnalysis.productsAppearing.join(', ') || 'Unknown'}
+                            Sản phẩm: <span className="text-slate-200">{video.videoAnalysis.productsAppearing.join(', ') || 'Unknown'}</span>
                           </span>
-                          <span aria-hidden="true">·</span>
                           <span className="tabular-nums">
                             {video.segments.length} phân cảnh ({formatTimecode(video.metadata.durationSec)})
                           </span>
@@ -453,17 +710,16 @@ export function ReviewQueueView({
                       )}
 
                       {video.segments.length > 0 && (
-                        <div className="divide-y divide-amber-200/[0.06] border-t border-amber-200/[0.08] pt-2">
+                        <div className="divide-y divide-white/[0.06] border-t border-white/[0.06] pt-2">
                           {video.segments.slice(0, 4).map((seg) => (
                             <div
                               key={seg.id}
-                              className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                              className="flex flex-wrap items-center justify-between gap-3 py-2 text-xs"
                             >
-                              <div className="min-w-0 flex-1">
-                                <span className="font-medium text-amber-300 tabular-nums">
+                              <div className="min-w-0 flex-1 flex items-baseline gap-2.5">
+                                <span className="font-medium text-amber-300 tabular-nums shrink-0">
                                   {seg.startTimecode}–{seg.endTimecode}
                                 </span>
-                                <span className="mx-2 text-slate-600">·</span>
                                 <span className="text-slate-200">{seg.mainAction}</span>
                               </div>
                               <div className="flex items-center gap-3 shrink-0">
@@ -486,9 +742,9 @@ export function ReviewQueueView({
                       <button
                         type="button"
                         onClick={() => onApproveAllSegments(video)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-400/[0.1] px-3.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/[0.18] whitespace-nowrap transition-colors"
+                        className="lux-btn-gold inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs whitespace-nowrap"
                       >
-                        <Check className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        <Check className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                         <span>Duyệt tất cả</span>
                       </button>
                       <button
@@ -502,7 +758,7 @@ export function ReviewQueueView({
                       <button
                         type="button"
                         onClick={() => onUpdateStatus(video.id, 'rejected')}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/[0.08] px-3.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/[0.16] whitespace-nowrap transition-colors"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-400/25 bg-rose-500/[0.07] px-3.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/[0.14] whitespace-nowrap transition-colors"
                       >
                         <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                         <span>Từ chối</span>
@@ -524,56 +780,48 @@ export function ReviewQueueView({
         </>
       ) : activeScript ? (
         /* CHỐT SOURCE THEO KỊCH BẢN & XUẤT GÓI DỰNG */
-        <div className="space-y-8">
-          <section className="lux-glass rounded-2xl p-6 lg:p-8 space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-amber-200/[0.08] pb-5">
-              <div className="flex flex-wrap items-center gap-4 min-w-0">
-                <div className="flex items-center gap-3">
-                  <FileSpreadsheet className="h-5 w-5 shrink-0 text-emerald-300" strokeWidth={1.5} aria-hidden="true" />
-                  <h2 className="font-display text-2xl font-semibold text-amber-50">
-                    <span className="font-body text-xl tabular-nums">{scripts.length}</span> Kịch bản ·{' '}
-                    <span className="font-body text-xl tabular-nums">{totalOverviewStats.totalScenes}</span> cảnh
-                  </h2>
+        <div className="space-y-10">
+          {/* Header thống kê editorial thoáng — đặt trực tiếp trên nền, không bọc box nặng */}
+          <section className="space-y-7">
+            <div className="flex flex-wrap items-end justify-between gap-8 border-b border-white/[0.06] pb-7">
+              <div className="flex flex-wrap items-end gap-8 lg:gap-12">
+                <div>
+                  <div className="font-display text-3xl lg:text-4xl font-medium text-amber-50 tabular-nums leading-none">
+                    {scripts.length}
+                  </div>
+                  <div className="mt-2 text-[10px] uppercase tracking-[0.14em] text-slate-400 whitespace-nowrap">
+                    Kịch bản
+                  </div>
                 </div>
 
-                <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                  Khớp{' '}
-                  <span className="font-semibold text-amber-200">
-                    {totalOverviewStats.totalMatched}/{totalOverviewStats.totalScenes}
-                  </span>
-                  {' · '}
-                  Chốt{' '}
-                  <span className="font-semibold text-emerald-300">
-                    {totalOverviewStats.totalConfirmed}/{totalOverviewStats.totalScenes}
-                  </span>
-                </span>
+                <div className="h-9 w-px bg-white/[0.07] hidden sm:block" aria-hidden="true" />
 
-                {scripts.length > 1 && (
-                  <div className="inline-flex rounded-xl border border-amber-200/[0.1] bg-[#060813]/70 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setViewScope('single')}
-                      className={`rounded-lg px-3 py-1 font-medium whitespace-nowrap transition-all ${
-                        viewScope === 'single'
-                          ? 'lux-btn-emerald'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      Xem 1 KB
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewScope('all')}
-                      className={`rounded-lg px-3 py-1 font-medium whitespace-nowrap transition-all ${
-                        viewScope === 'all'
-                          ? 'lux-btn-emerald'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      Tất cả ({scripts.length})
-                    </button>
+                <div>
+                  <div className="font-display text-3xl lg:text-4xl font-medium text-amber-200 tabular-nums leading-none">
+                    {totalOverviewStats.totalMatched}
+                    <span className="text-xl lg:text-2xl text-slate-500">/{totalOverviewStats.totalScenes}</span>
                   </div>
-                )}
+                  <div className="mt-2 text-[10px] uppercase tracking-[0.14em] text-slate-400 whitespace-nowrap">
+                    Đã khớp Cảnh
+                  </div>
+                </div>
+
+                <div className="h-9 w-px bg-white/[0.07] hidden sm:block" aria-hidden="true" />
+
+                <div>
+                  <div className="flex items-center gap-2.5 font-display text-3xl lg:text-4xl font-medium text-amber-100 tabular-nums leading-none">
+                    <span>
+                      {totalOverviewStats.totalConfirmed}
+                      <span className="text-xl lg:text-2xl text-slate-500">/{totalOverviewStats.totalScenes}</span>
+                    </span>
+                    {totalOverviewStats.totalConfirmed > 0 && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="mt-2 text-[10px] uppercase tracking-[0.14em] text-slate-400 whitespace-nowrap">
+                    Đã chốt Edit
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -582,31 +830,43 @@ export function ReviewQueueView({
                     type="button"
                     disabled={isBulkConfirming || totalOverviewStats.totalMatched === 0}
                     onClick={() => void handleConfirmAllScriptsMatched()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-400/[0.1] px-3.5 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-400/[0.18] disabled:opacity-50 whitespace-nowrap transition-colors"
+                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-amber-200 disabled:opacity-50 whitespace-nowrap"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
                     <span>
                       {isBulkConfirming ? 'Đang chốt...' : `Chốt tất cả (${scripts.length})`}
                     </span>
                   </button>
                 )}
 
-                {viewScope === 'single' && (
+                {visibleScripts.length === 1 && (
                   <button
                     type="button"
                     disabled={activeScriptMatchedCount === 0}
-                    onClick={() => void handleConfirmMatchedScenesForScript(activeScript)}
-                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-amber-200 disabled:opacity-50 whitespace-nowrap"
+                    onClick={() => void handleConfirmMatchedScenesForScript(visibleScripts[0])}
+                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-amber-100 disabled:opacity-50 whitespace-nowrap"
                   >
-                    <Check className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    <Check className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
                     <span>Chốt KB này</span>
+                  </button>
+                )}
+
+                {visibleScripts.length > 1 && !allSelected && (
+                  <button
+                    type="button"
+                    disabled={isBulkConfirming}
+                    onClick={() => void handleConfirmSelectedScriptsMatched(visibleScripts)}
+                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-amber-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Check className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Chốt {visibleScripts.length} KB đã chọn</span>
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => setExportScriptId(activeScript.id)}
-                  className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs whitespace-nowrap"
+                  className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs whitespace-nowrap"
                 >
                   <Archive className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   <span>Xuất gói Dựng (XML · Folder 0 MB)</span>
@@ -617,23 +877,56 @@ export function ReviewQueueView({
                   onClick={() => handleExportCsv(activeScript)}
                   className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium whitespace-nowrap"
                 >
-                  <Download className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  <Download className="h-3.5 w-3.5 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
                   <span>.CSV</span>
                 </button>
               </div>
             </div>
 
-            {/* Nhóm theo từng Sheet — ẩn link URL dài thô */}
-            <div className="space-y-5">
+            {/* Thanh chọn kịch bản: Chọn từng ô hoặc Chọn hết */}
+            {scripts.length > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="text-slate-400 tabular-nums">
+                  Đang chọn{' '}
+                  <span className="font-semibold text-amber-200">{selectedIds.length}</span>/{scripts.length} kịch bản
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (allSelected) {
+                      setSelectedIds(activeScript ? [activeScript.id] : []);
+                    } else {
+                      setSelectedIds(scripts.map((s) => s.id));
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-all ${
+                    allSelected
+                      ? 'lux-btn-gold'
+                      : 'lux-btn-ghost text-amber-200 hover:border-amber-300/40'
+                  }`}
+                >
+                  {allSelected ? (
+                    <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                  <span>{allSelected ? 'Bỏ chọn hết' : `Chọn hết (${scripts.length})`}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Nhóm theo từng Sheet — thẻ kịch bản giàu hình ảnh (preview 16:9), tiêu đề đầy đủ 2 dòng */}
+            <div className="space-y-8">
               {scriptsByLinkGroup.map((group) => (
-                <div key={group.key} className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="font-medium text-emerald-300 truncate">
+                <div key={group.key} className="space-y-4">
+                  <div className="flex items-center justify-between gap-4 text-xs">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <FileSpreadsheet className="h-4 w-4 shrink-0 text-amber-300/85" strokeWidth={1.5} aria-hidden="true" />
+                      <span className="font-medium text-amber-100 truncate">
                         {group.sheetName}
                       </span>
-                      <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
-                        · {group.items.length} kịch bản
+                      <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                        {group.items.length} kịch bản
                       </span>
                     </div>
                     {group.sourceUrl && (
@@ -649,56 +942,134 @@ export function ReviewQueueView({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                     {group.items.map(({ script: sc, globalIndex }) => {
-                      const isSelected = sc.id === activeScript.id;
+                      const isSelected = selectedIds.includes(sc.id);
                       const matchedCount = sc.scenes.filter(
                         (r) => r.matchedVideoId && videoMap.has(r.matchedVideoId),
                       ).length;
                       const confirmedCount = sc.scenes.filter((r) => r.confirmedForEdit).length;
+                      const isAllConfirmed = confirmedCount === sc.scenes.length && sc.scenes.length > 0;
                       const dur = sc.scenes.reduce((s, r) => s + (r.durationTargetSec || 0), 0);
 
+                      // Lấy tối đa 3 thumbnail 16:9 của các cảnh đã khớp để hiển thị dải hình ảnh trong thẻ
+                      const previewThumbs = sc.scenes
+                        .map((sceneRow) => {
+                          if (!sceneRow.matchedVideoId) return null;
+                          const vid = videoMap.get(sceneRow.matchedVideoId);
+                          if (!vid) return null;
+                          const seg = sceneRow.matchedSegmentId
+                            ? vid.segments.find((s) => s.id === sceneRow.matchedSegmentId)
+                            : undefined;
+                          return {
+                            id: sceneRow.id,
+                            src: seg?.thumbnailUrl ?? vid.thumbnailUrl,
+                            alt: vid.filename,
+                          };
+                        })
+                        .filter((item): item is { id: string; src: string | undefined; alt: string } => Boolean(item))
+                        .slice(0, 3);
+
                       return (
-                        <button
+                        <article
                           key={sc.id}
-                          type="button"
                           onClick={() => {
                             onSelectScript(sc.id);
-                            setViewScope('single');
+                            setSelectedIds([sc.id]);
                           }}
-                          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-all duration-200 ${
-                            isSelected && viewScope === 'single'
-                              ? 'border-emerald-400/50 bg-emerald-400/[0.09] shadow-[inset_0_1px_0_0_rgba(167,243,208,0.16)]'
-                              : 'border-amber-200/[0.07] bg-white/[0.02] hover:border-amber-200/[0.18] hover:bg-white/[0.04]'
+                          className={`group cursor-pointer flex flex-col justify-between gap-4 rounded-2xl border p-5 text-left transition-all duration-200 ${
+                            isSelected
+                              ? 'border-amber-300/50 bg-[#0A0C16]/85 backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(253,230,138,0.18),0_16px_40px_-20px_rgba(245,158,11,0.22)]'
+                              : 'lux-glass hover:border-amber-200/25'
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[11px] font-semibold text-emerald-300 tabular-nums shrink-0">
-                                KB{String(globalIndex + 1).padStart(2, '0')}
-                              </span>
-                              <span className="truncate text-xs font-medium text-slate-100">
-                                {sc.title}
-                              </span>
-                            </div>
-                            <div className="mt-1.5 text-[11px] text-slate-400 tabular-nums">
-                              {sc.scenes.length} cảnh · {dur}s ·{' '}
-                              <span className="text-amber-200">
-                                {matchedCount}/{sc.scenes.length} khớp
-                              </span>{' '}
-                              ·{' '}
-                              <span
-                                className={
-                                  confirmedCount === sc.scenes.length && sc.scenes.length > 0
-                                    ? 'text-emerald-300'
-                                    : 'text-slate-400'
-                                }
+                          <div className="space-y-3">
+                            {/* Dòng 1: Mã KB + Trạng thái chấm 6px + Nút Chọn */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[11px] font-semibold tracking-wide text-amber-300 tabular-nums shrink-0">
+                                  KB{String(globalIndex + 1).padStart(2, '0')}
+                                </span>
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                    isAllConfirmed
+                                      ? 'bg-emerald-400/80'
+                                      : matchedCount === sc.scenes.length && sc.scenes.length > 0
+                                        ? 'bg-amber-300'
+                                        : 'bg-white/25'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                                  {confirmedCount}/{sc.scenes.length} chốt
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!isSelected) {
+                                    onSelectScript(sc.id);
+                                  }
+                                  toggleSelectScript(sc.id);
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors shrink-0 ${
+                                  isSelected
+                                    ? 'border-amber-300/45 bg-amber-300/[0.14] text-amber-100'
+                                    : 'border-white/[0.08] bg-white/[0.02] text-slate-400 hover:border-amber-200/30 hover:text-amber-100'
+                                }`}
                               >
-                                {confirmedCount} chốt
-                              </span>
+                                {isSelected ? (
+                                  <CheckSquare className="h-3 w-3 text-amber-300" strokeWidth={1.75} aria-hidden="true" />
+                                ) : (
+                                  <Square className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                                )}
+                                <span>{isSelected ? 'Đã chọn' : 'Chọn'}</span>
+                              </button>
                             </div>
+
+                            {/* Dòng 2: Tiêu đề đầy đủ 2 dòng rõ nét, không cắt cụt */}
+                            <div className="line-clamp-2 text-[13px] font-medium leading-snug text-amber-50 group-hover:text-amber-100 transition-colors">
+                              {sc.title}
+                            </div>
+
+                            {/* Dải 3 khung hình 16:9 trực quan từ clip đã khớp */}
+                            {previewThumbs.length > 0 && (
+                              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                                {previewThumbs.map((thumb) => (
+                                  <div
+                                    key={thumb.id}
+                                    className="relative aspect-video overflow-hidden rounded-lg border border-white/[0.06] bg-[#05060D]"
+                                  >
+                                    {thumb.src ? (
+                                      <img
+                                        src={thumb.src}
+                                        alt={thumb.alt}
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center text-slate-600">
+                                        <Film className="h-3 w-3" strokeWidth={1.5} />
+                                      </div>
+                                    )}
+                                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 to-transparent" />
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        </button>
+
+                          {/* Dải chỉ số tabular thoáng tách bằng vạch đứng mảnh */}
+                          <div className="flex items-center divide-x divide-white/[0.08] border-t border-white/[0.06] pt-3 text-[11px] text-slate-400 tabular-nums">
+                            <span className="pr-3 whitespace-nowrap">{sc.scenes.length} cảnh</span>
+                            <span className="px-3 whitespace-nowrap">{dur}s</span>
+                            <span className="pl-3 font-medium text-amber-200 whitespace-nowrap">
+                              {matchedCount}/{sc.scenes.length} khớp
+                            </span>
+                          </div>
+                        </article>
                       );
                     })}
                   </div>
@@ -707,7 +1078,11 @@ export function ReviewQueueView({
             </div>
           </section>
 
-          {(viewScope === 'all' ? scripts : [activeScript]).map((scriptItem, sIdx) => {
+          {visibleScripts.length === 0 ? (
+            <section className="lux-glass rounded-2xl border-dashed p-10 text-center text-xs text-slate-400">
+              Chưa chọn kịch bản nào — bấm vào một thẻ hoặc bấm Chọn hết ở trên để chốt và xuất gói dựng.
+            </section>
+          ) : visibleScripts.map((scriptItem, sIdx) => {
             const globalIdx = scripts.findIndex((x) => x.id === scriptItem.id);
             const itemMatched = scriptItem.scenes.filter(
               (r) => r.matchedVideoId && videoMap.has(r.matchedVideoId),
@@ -716,17 +1091,19 @@ export function ReviewQueueView({
 
             return (
               <section key={scriptItem.id} className="space-y-5">
-                {viewScope === 'all' && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/[0.08] pb-3 pt-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="text-xs font-semibold text-emerald-300 tabular-nums">
+                {visibleScripts.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-4 pt-2">
+                    <div className="flex items-baseline gap-3 min-w-0">
+                      <span className="text-xs font-semibold text-amber-300 tabular-nums shrink-0">
                         KB{String((globalIdx >= 0 ? globalIdx : sIdx) + 1).padStart(2, '0')}
                       </span>
-                      <h3 className="font-display truncate text-xl font-semibold text-amber-50">
+                      <h3 className="font-display text-xl lg:text-2xl font-medium text-amber-50 leading-snug">
                         {scriptItem.title}
                       </h3>
-                      <span className="text-xs text-slate-400 tabular-nums shrink-0">
-                        {itemMatched}/{scriptItem.scenes.length} khớp · {itemConfirmed} chốt
+                      <span className="text-xs text-slate-400 tabular-nums shrink-0 whitespace-nowrap">
+                        {itemMatched}/{scriptItem.scenes.length} khớp
+                        <span className="mx-2 text-slate-600" aria-hidden="true">/</span>
+                        {itemConfirmed} chốt
                       </span>
                     </div>
 
@@ -735,9 +1112,9 @@ export function ReviewQueueView({
                         type="button"
                         disabled={itemMatched === 0}
                         onClick={() => void handleConfirmMatchedScenesForScript(scriptItem)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/35 bg-emerald-400/[0.1] px-3 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-400/[0.18] disabled:opacity-50 whitespace-nowrap"
+                        className="lux-btn-ghost inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-medium text-amber-200 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <Check className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                        <Check className="h-3 w-3 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
                         <span>Chốt hết KB</span>
                       </button>
                       <button
@@ -746,7 +1123,7 @@ export function ReviewQueueView({
                           onSelectScript(scriptItem.id);
                           setExportScriptId(scriptItem.id);
                         }}
-                        className="lux-btn-emerald inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] whitespace-nowrap"
+                        className="lux-btn-gold inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-[11px] whitespace-nowrap"
                       >
                         <Archive className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                         <span>Xuất gói</span>
@@ -777,13 +1154,13 @@ export function ReviewQueueView({
                       key={scene.id}
                       className={`lux-glass rounded-2xl p-6 lg:p-7 transition-all duration-200 ${
                         scene.confirmedForEdit
-                          ? 'border-emerald-400/35'
-                          : 'hover:border-amber-200/[0.16]'
+                          ? 'border-amber-300/35'
+                          : 'hover:border-amber-200/20'
                       }`}
                     >
                       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
                         <div className="space-y-3.5 xl:col-span-6">
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/[0.07] pb-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3.5">
                             <div className="flex flex-wrap items-center gap-3 text-xs">
                               <span className="font-semibold text-amber-300 tabular-nums">
                                 Cảnh {scene.sceneNumber}
@@ -801,7 +1178,7 @@ export function ReviewQueueView({
                               )}
                             </div>
                             {scene.refCode && (
-                              <span className="text-[11px] font-medium text-indigo-300 tabular-nums">
+                              <span className="text-[11px] font-medium text-amber-200/80 tabular-nums">
                                 {scene.refCode}
                               </span>
                             )}
@@ -818,7 +1195,7 @@ export function ReviewQueueView({
                           )}
                         </div>
 
-                        <div className="flex flex-col justify-between gap-4 xl:col-span-6 xl:border-l xl:border-amber-200/[0.08] xl:pl-6">
+                        <div className="flex flex-col justify-between gap-4 xl:col-span-6 xl:border-l xl:border-white/[0.06] xl:pl-6">
                           {matchedVideo ? (
                             <div className="space-y-3">
                               <div className="flex items-start gap-4">
@@ -833,12 +1210,12 @@ export function ReviewQueueView({
                                     }
                                   />
                                 </div>
-                                <div className="min-w-0 flex-1 space-y-1">
+                                <div className="min-w-0 flex-1 space-y-1.5">
                                   <div className="truncate text-xs font-semibold text-amber-50">
                                     {matchedVideo.filename}
                                   </div>
                                   <div className="flex items-center gap-1.5 text-[11px] text-slate-400 truncate">
-                                    <FolderOpen className="h-3 w-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                                    <FolderOpen className="h-3 w-3 shrink-0 text-amber-300/75" strokeWidth={1.5} aria-hidden="true" />
                                     <span className="truncate">
                                       {matchedVideo.videoAnalysis?.mainCategory ||
                                         matchedVideo.relativePath ||
@@ -846,11 +1223,12 @@ export function ReviewQueueView({
                                     </span>
                                   </div>
                                   {matchedSegment ? (
-                                    <div className="text-[11px] text-emerald-300">
+                                    <div className="text-[11px] text-amber-200">
                                       <span className="tabular-nums">
                                         {matchedSegment.startTimecode}–{matchedSegment.endTimecode}
-                                      </span>{' '}
-                                      <span>· {matchedSegment.title}</span>
+                                      </span>
+                                      <span className="mx-1.5 text-slate-500">/</span>
+                                      <span className="text-slate-300">{matchedSegment.title}</span>
                                     </div>
                                   ) : (
                                     <div className="text-[11px] text-slate-400 tabular-nums">
@@ -879,6 +1257,8 @@ export function ReviewQueueView({
                                             matchedSegmentId: alt.segmentId,
                                             matchConfidence: alt.score,
                                             matchReason: alt.reason,
+                                            needsManualReview: false,
+                                            matchDeviationNote: undefined,
                                           })
                                         }
                                         className="inline-flex items-center gap-1 text-slate-300 hover:text-amber-200 underline decoration-white/15 underline-offset-2"
@@ -897,8 +1277,20 @@ export function ReviewQueueView({
                             </div>
                           ) : (
                             <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-                              <span className="text-amber-200">Chưa gắn Source cho cảnh này</span>
-                              {onNavigateToLibrary && (
+                              <span className="text-amber-200">
+                                {scene.needsManualReview
+                                  ? 'Cảnh lệch kịch bản · Đang chờ duyệt chay ngoài'
+                                  : 'Chưa gắn Source cho cảnh này'}
+                              </span>
+                              {scene.needsManualReview ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setStepSection('manual_review')}
+                                  className="text-[11px] font-medium text-amber-300 hover:text-amber-200"
+                                >
+                                  Mở tab Duyệt chay ngoài →
+                                </button>
+                              ) : onNavigateToLibrary ? (
                                 <button
                                   type="button"
                                   onClick={onNavigateToLibrary}
@@ -906,11 +1298,11 @@ export function ReviewQueueView({
                                 >
                                   Bổ sung ở Bước 02 →
                                 </button>
-                              )}
+                              ) : null}
                             </div>
                           )}
 
-                          <div className="space-y-3 border-t border-amber-200/[0.07] pt-3.5">
+                          <div className="space-y-3 border-t border-white/[0.06] pt-3.5">
                             <input
                               type="text"
                               value={noteDrafts[scene.id] ?? ''}
@@ -983,13 +1375,17 @@ export function ReviewQueueView({
                                     confirmedForEdit: !scene.confirmedForEdit,
                                   })
                                 }
-                                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-semibold transition-all ${
+                                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-[11px] font-semibold transition-all ${
                                   scene.confirmedForEdit
-                                    ? 'bg-emerald-400/15 text-emerald-200 border border-emerald-400/40 shadow-[0_0_16px_rgba(16,185,129,0.12)]'
-                                    : 'lux-btn-ghost text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200'
+                                    ? 'border border-amber-300/45 bg-amber-300/[0.14] text-amber-100 shadow-[0_0_18px_rgba(245,158,11,0.14)]'
+                                    : 'lux-btn-ghost text-slate-300 hover:text-amber-100'
                                 }`}
                               >
-                                <Check className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                {scene.confirmedForEdit ? (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/85" aria-hidden="true" />
+                                ) : (
+                                  <Check className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                )}
                                 <span>{scene.confirmedForEdit ? 'Đã chốt' : 'Chốt Edit'}</span>
                               </button>
                             </div>
@@ -1013,9 +1409,9 @@ export function ReviewQueueView({
       {pickerScene && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="lux-modal flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl overflow-hidden">
-            <div className="flex items-center justify-between gap-4 border-b border-amber-200/[0.08] px-6 py-4">
+            <div className="flex items-center justify-between gap-4 border-b border-white/[0.06] px-6 py-4">
               <div className="min-w-0">
-                <h3 className="font-display text-xl font-semibold text-amber-50">
+                <h3 className="font-display text-xl font-medium text-amber-50">
                   Chọn Source cho Cảnh <span className="font-body tabular-nums">{pickerScene.sceneNumber}</span>{' '}
                   {pickerScene.timeRange ? (
                     <span className="font-body text-sm text-amber-200/80 tabular-nums">({pickerScene.timeRange})</span>
@@ -1035,7 +1431,7 @@ export function ReviewQueueView({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 border-b border-amber-200/[0.07] px-6 py-3.5">
+            <div className="flex flex-wrap items-center gap-3 border-b border-white/[0.06] px-6 py-3.5">
               <div className="relative flex-1 min-w-[220px]">
                 <Search className="pointer-events-none absolute left-3.5 top-2.5 h-3.5 w-3.5 text-slate-400" strokeWidth={1.5} />
                 <input
@@ -1046,21 +1442,19 @@ export function ReviewQueueView({
                   className="lux-input w-full rounded-xl py-2 pl-9 pr-3 text-xs"
                 />
               </div>
-              <select
+              <LuxSelect
                 value={pickerCategory}
-                onChange={(e) => setPickerCategory(e.target.value)}
-                className="lux-input rounded-xl px-3.5 py-2 text-xs"
-              >
-                <option value="all">Tất cả thư mục danh mục</option>
-                {pickerCategories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
+                onChange={setPickerCategory}
+                ariaLabel="Lọc theo thư mục danh mục"
+                className="w-full sm:w-56"
+                options={[
+                  { value: 'all', label: 'Tất cả thư mục danh mục' },
+                  ...pickerCategories.map((cat) => ({ value: cat, label: cat })),
+                ]}
+              />
             </div>
 
-            <div className="flex-1 divide-y divide-amber-200/[0.07] overflow-y-auto px-6 py-2">
+            <div className="flex-1 divide-y divide-white/[0.06] overflow-y-auto px-6 py-2">
               {filteredPickerVideos.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-400">
                   Không tìm thấy video phù hợp với từ khóa lọc.
@@ -1106,7 +1500,7 @@ export function ReviewQueueView({
                     </div>
 
                     {vid.segments.length > 0 && (
-                      <div className="ml-4 space-y-1.5 border-l border-amber-200/[0.1] pl-4">
+                      <div className="ml-4 space-y-1.5 border-l border-white/[0.08] pl-4">
                         {vid.segments.map((seg) => (
                           <div
                             key={seg.id}
@@ -1118,7 +1512,7 @@ export function ReviewQueueView({
                               </span>{' '}
                               <span className="font-medium text-slate-200">{seg.title}</span>
                               {seg.mainAction && (
-                                <span className="text-slate-400"> · {seg.mainAction}</span>
+                                <span className="text-slate-400"> — {seg.mainAction}</span>
                               )}
                             </div>
                             <button

@@ -131,7 +131,7 @@ export function EditPackageModal({
         <div className="flex items-start justify-between gap-4 border-b border-amber-200/[0.08] px-6 py-5">
           <div>
             <h3 className="font-display text-xl lg:text-2xl font-medium text-amber-50">
-              Xuất Gói Dựng (0 Token AI · 0 MB Dung lượng thừa)
+              Xuất Gói Dựng
             </h3>
             <p className="mt-1 text-xs text-slate-400 tabular-nums">
               {script.title} — {exportSummary.entries.length}/{script.scenes.length} cảnh có source
@@ -154,25 +154,31 @@ export function EditPackageModal({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 gap-4 border-b border-amber-200/[0.08] pb-5 sm:grid-cols-3 sm:divide-x sm:divide-amber-200/[0.08]">
+              <div className="grid grid-cols-1 gap-4 border-b border-white/[0.06] pb-5 sm:grid-cols-3 sm:divide-x sm:divide-white/[0.06]">
                 <div className="sm:pr-4">
                   <div className="text-[11px] text-slate-400">Token AI tiêu tốn</div>
-                  <div className="mt-1 text-base font-semibold text-emerald-300 tabular-nums">
-                    0 Token
+                  <div className="mt-1 flex items-center gap-2 text-base font-semibold text-amber-200 tabular-nums">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80 shrink-0" aria-hidden="true" />
+                    <span>0 Token</span>
                   </div>
                 </div>
                 <div className="sm:px-4">
                   <div className="text-[11px] text-slate-400">Gói tải về</div>
-                  <div className="mt-1 text-base font-semibold text-amber-200 tabular-nums">
+                  <div className="mt-1 text-base font-semibold text-amber-100 tabular-nums">
                     ~15 KB
                   </div>
                 </div>
                 <div className="sm:pl-4">
                   <div className="text-[11px] text-slate-400">Ổ cứng phát sinh</div>
-                  <div className="mt-1 text-base font-semibold text-emerald-300 tabular-nums">
-                    {folderLinkMode === 'hardlink_0mb'
-                      ? '0 MB (Hardlink)'
-                      : formatFileSize(exportSummary.totalEstimatedSourceBytes)}
+                  <div className="mt-1 flex items-center gap-2 text-base font-semibold text-amber-200 tabular-nums">
+                    {folderLinkMode === 'hardlink_0mb' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {folderLinkMode === 'hardlink_0mb'
+                        ? '0 MB (Hardlink)'
+                        : formatFileSize(exportSummary.totalEstimatedSourceBytes)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -187,7 +193,7 @@ export function EditPackageModal({
                   <label
                     className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3.5 transition-colors ${
                       folderLinkMode === 'hardlink_0mb'
-                        ? 'border-emerald-400/45 bg-emerald-400/[0.1]'
+                        ? 'border-amber-300/45 bg-amber-300/[0.1]'
                         : 'lux-glass-subtle hover:border-amber-200/20'
                     }`}
                   >
@@ -196,10 +202,10 @@ export function EditPackageModal({
                       name="folderLinkMode"
                       checked={folderLinkMode === 'hardlink_0mb'}
                       onChange={() => setFolderLinkMode('hardlink_0mb')}
-                      className="mt-0.5 accent-emerald-400"
+                      className="mt-0.5 accent-amber-300"
                     />
                     <div>
-                      <div className="font-medium text-emerald-300">
+                      <div className="font-medium text-amber-100">
                         Liên kết 0 MB (mklink /H) — Khuyên dùng
                       </div>
                       <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
@@ -223,7 +229,7 @@ export function EditPackageModal({
                       className="mt-0.5 accent-amber-300"
                     />
                     <div>
-                      <div className="font-medium text-amber-200">
+                      <div className="font-medium text-amber-100">
                         Copy thành bản sao riêng
                       </div>
                       <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
@@ -273,7 +279,7 @@ export function EditPackageModal({
                           {entry.sourcePathWindows}
                         </div>
                       </div>
-                      <span className="shrink-0 text-emerald-300 tabular-nums">
+                      <span className="shrink-0 text-amber-200 tabular-nums">
                         {formatTimecode(entry.inSec)} – {formatTimecode(entry.outSec)}
                       </span>
                     </div>
@@ -302,7 +308,7 @@ export function EditPackageModal({
               onClick={handleDownloadBatOnly}
               className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             >
-              <FolderPlus className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.5} aria-hidden="true" />
+              <FolderPlus className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
               <span>.BAT CapCut</span>
             </button>
 
@@ -320,7 +326,7 @@ export function EditPackageModal({
             type="button"
             disabled={exportSummary.entries.length === 0}
             onClick={handleDownloadFullPackageZip}
-            className="lux-btn-emerald inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-50"
+            className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-50 whitespace-nowrap"
           >
             <Archive className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>Tải trọn bộ Gói Dựng (.ZIP)</span>

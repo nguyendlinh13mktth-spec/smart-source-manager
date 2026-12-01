@@ -26,6 +26,7 @@ import {
   formatTimecode,
   parseTimecodeToSec,
 } from '../types/media';
+import { LuxSelect } from './LuxSelect';
 import { StatusText } from './StatusText';
 
 interface VideoDetailViewProps {
@@ -49,17 +50,17 @@ interface VideoDetailViewProps {
 
 const SEGMENT_COLORS = [
   'bg-amber-400/20 border-amber-400/60 hover:bg-amber-400/30',
-  'bg-emerald-500/25 border-emerald-400/60 hover:bg-emerald-500/35',
+  'bg-amber-300/15 border-amber-300/45 hover:bg-amber-300/25',
   'bg-amber-500/25 border-amber-400/60 hover:bg-amber-500/35',
-  'bg-indigo-500/25 border-indigo-400/60 hover:bg-indigo-500/35',
-  'bg-teal-500/25 border-teal-400/60 hover:bg-teal-500/35',
+  'bg-white/[0.08] border-white/25 hover:bg-white/[0.14]',
+  'bg-amber-200/15 border-amber-200/40 hover:bg-amber-200/25',
 ];
 
 const BOUNDARY_SOURCE_LABELS: Record<SceneSegment['boundarySource'], string> = {
-  'ai-semantic-grouping': 'Gom nhóm ngữ nghĩa AI (theo khung hình mẫu)',
+  'ai-semantic-grouping': 'Gom nhóm ngữ nghĩa AI (theo khung hình)',
   'manual-edit': 'Chỉnh sửa thủ công bởi biên tập viên',
   'interval-candidate': 'Gợi ý theo khoảng thời gian',
-  'sample-catalog': 'Dữ liệu mẫu',
+  'sample-catalog': 'Chỉ mục từ kho cục bộ',
 };
 
 export function VideoDetailView({
@@ -99,6 +100,7 @@ export function VideoDetailView({
   const [vidCamera, setVidCamera] = useState('');
   const [vidStyle, setVidStyle] = useState('');
   const [vidUsage, setVidUsage] = useState('');
+  const [vidDialogue, setVidDialogue] = useState('');
 
   const [segTitle, setSegTitle] = useState('');
   const [segStartInput, setSegStartInput] = useState('00:00');
@@ -112,6 +114,7 @@ export function VideoDetailView({
   const [segSubcategory, setSegSubcategory] = useState('');
   const [segTags, setSegTags] = useState('');
   const [segUsage, setSegUsage] = useState('');
+  const [segDialogue, setSegDialogue] = useState('');
 
   const selectedSegment = useMemo(() => {
     if (!video || video.segments.length === 0) return null;
@@ -160,6 +163,7 @@ export function VideoDetailView({
       setVidCamera('');
       setVidStyle('');
       setVidUsage('');
+      setVidDialogue('');
       return;
     }
     const va = video.videoAnalysis;
@@ -174,6 +178,7 @@ export function VideoDetailView({
     setVidCamera(va.cameraAnglesAndShots);
     setVidStyle(va.visualStyle);
     setVidUsage(va.potentialEditingUsage.join(', '));
+    setVidDialogue(va.spokenDialogue ?? '');
   }, [video?.id, video?.videoAnalysis]);
 
   useEffect(() => {
@@ -190,8 +195,9 @@ export function VideoDetailView({
     setSegSubcategory(selectedSegment.subcategory);
     setSegTags(selectedSegment.tags.join(', '));
     setSegUsage(selectedSegment.potentialEditingUsage);
+    setSegDialogue(selectedSegment.spokenDialogue ?? '');
     setBoundaryError(null);
-  }, [selectedSegment?.id, selectedSegment?.startTimeSec, selectedSegment?.endTimeSec, selectedSegment?.visualDescription]);
+  }, [selectedSegment?.id, selectedSegment?.startTimeSec, selectedSegment?.endTimeSec, selectedSegment?.visualDescription, selectedSegment?.spokenDialogue]);
 
   useEffect(() => {
     if (!video || video.videoUrl || !isPlaying) return;
@@ -256,6 +262,7 @@ export function VideoDetailView({
         cameraAnglesAndShots: vidCamera.trim() || 'Unknown',
         visualStyle: vidStyle.trim() || 'Unknown',
         potentialEditingUsage: splitCommaList(vidUsage),
+        spokenDialogue: vidDialogue.trim() || undefined,
       },
     });
     setSaveMessage('Đã lưu thông tin phân loại cấp Video.');
@@ -302,6 +309,7 @@ export function VideoDetailView({
             ),
             tags: splitCommaList(segTags),
             potentialEditingUsage: segUsage.trim() || 'B-roll chung',
+            spokenDialogue: segDialogue.trim() || undefined,
             reviewStatus: overrideStatus ?? seg.reviewStatus,
             boundarySource: boundaryChanged ? 'manual-edit' : seg.boundarySource,
           }
@@ -451,18 +459,17 @@ export function VideoDetailView({
             <span>Kho Video</span>
           </button>
 
-          <select
-            aria-label="Chọn video để kiểm tra"
+          <LuxSelect
+            compact
+            ariaLabel="Chọn video để kiểm tra"
             value={video.id}
-            onChange={(e) => onSelectVideo(e.target.value)}
-            className="lux-input max-w-xs rounded-lg px-3 py-1.5 text-xs font-medium text-slate-100"
-          >
-            {allVideos.slice(0, 60).map((item) => (
-              <option key={item.id} value={item.id}>
-                [{item.origin === 'uploaded' ? 'Tải lên' : 'Mẫu'}] {item.filename}
-              </option>
-            ))}
-          </select>
+            onChange={onSelectVideo}
+            className="w-64 sm:w-72"
+            options={allVideos.slice(0, 60).map((item) => ({
+              value: item.id,
+              label: item.filename,
+            }))}
+          />
 
           <StatusText status={video.reviewStatus} />
         </div>
@@ -472,7 +479,7 @@ export function VideoDetailView({
             <button
               type="button"
               onClick={() => onOpenFolderStage(video.id)}
-              className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg border-amber-300/35 px-3 py-1.5 text-xs font-medium text-amber-200"
+              className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-lg border-amber-300/35 px-3 py-1.5 text-xs font-medium text-amber-200 whitespace-nowrap"
             >
               <FolderOutput className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>Hiệu ứng chia Thư mục</span>
@@ -481,7 +488,7 @@ export function VideoDetailView({
           <button
             type="button"
             onClick={() => onSaveVideoPatch(video.id, { reviewStatus: 'approved' })}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition-colors"
+            className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs whitespace-nowrap"
           >
             <Check className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>Duyệt Video</span>
@@ -489,7 +496,7 @@ export function VideoDetailView({
           <button
             type="button"
             onClick={() => onSaveVideoPatch(video.id, { reviewStatus: 'rejected' })}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-400/[0.12] px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-400/20 transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/25 bg-rose-500/[0.07] px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/[0.14] transition-colors whitespace-nowrap"
           >
             <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>Từ chối</span>
@@ -498,8 +505,9 @@ export function VideoDetailView({
       </div>
 
       {saveMessage && (
-        <div className="lux-glass-subtle rounded-xl border-emerald-400/30 px-4 py-2.5 text-xs text-emerald-200">
-          {saveMessage}
+        <div className="lux-glass-subtle flex items-center gap-2.5 rounded-xl border-amber-300/25 px-4 py-2.5 text-xs text-amber-100">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" aria-hidden="true" />
+          <span>{saveMessage}</span>
         </div>
       )}
 
@@ -558,10 +566,10 @@ export function VideoDetailView({
                 )}
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#05060D]/95 via-[#05060D]/55 to-transparent p-3.5">
                   <div className="text-xs font-medium text-amber-200">
-                    Khung hình xem trước Dữ liệu mẫu
+                    Chưa có luồng phát trực tiếp cho tệp liên kết này
                   </div>
                   <p className="text-[11px] text-slate-300">
-                    Bản ghi mẫu sử dụng ảnh khung hình minh họa. Hãy tải lên tệp video thực tế để phát trực tiếp và chạy phân tích Gemini.
+                    Hãy cấp lại quyền đọc thư mục chứa video ở Bước 02 để trình duyệt phát và tách khung hình AI trực tiếp từ tệp gốc trên máy.
                   </p>
                 </div>
               </div>
@@ -619,9 +627,9 @@ export function VideoDetailView({
               <span className="text-xs font-medium text-amber-50">
                 Bộ máy Phân loại AI (Gemini)
               </span>
-              {video.origin === 'sample' && (
+              {video.origin !== 'uploaded' && (
                 <span className="text-[11px] text-slate-400">
-                  Bản ghi mẫu (tải video thật để chạy trích xuất khung hình trực tiếp)
+                  Cấp quyền đọc video trên máy để chạy trích xuất khung hình trực tiếp
                 </span>
               )}
             </div>
@@ -679,7 +687,7 @@ export function VideoDetailView({
             <div className="py-12 text-center text-xs text-slate-400">
               {video.origin === 'uploaded'
                 ? 'Nhấn "Phân tích với Gemini" bên trái để trích xuất khung hình đại diện và sinh dữ liệu cấp Video + cấp Phân cảnh.'
-                : 'Bản ghi mẫu này đang ở trạng thái Chờ phân tích.'}
+                : 'Video đang ở trạng thái Chờ phân tích.'}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 text-xs">
@@ -796,6 +804,19 @@ export function VideoDetailView({
                   value={vidTags}
                   onChange={(e) => setVidTags(e.target.value)}
                   className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-slate-400">
+                  Lời thoại nhận diện cấp Video (dùng để chia &amp; khớp Kịch bản)
+                </label>
+                <textarea
+                  rows={2}
+                  value={vidDialogue}
+                  onChange={(e) => setVidDialogue(e.target.value)}
+                  placeholder="Chưa ghi nhận lời thoại hoặc video không có thoại..."
+                  className="lux-input w-full rounded-lg p-2 text-slate-100 placeholder:text-slate-500"
                 />
               </div>
             </div>
@@ -960,7 +981,7 @@ export function VideoDetailView({
               <button
                 type="button"
                 onClick={() => handleSaveSegment('approved')}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition-colors"
+                className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs whitespace-nowrap"
               >
                 <Check className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>Duyệt phân cảnh</span>
@@ -968,7 +989,7 @@ export function VideoDetailView({
               <button
                 type="button"
                 onClick={() => handleSaveSegment('rejected')}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-400/[0.12] px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-400/20 transition-colors"
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/25 bg-rose-500/[0.07] px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/[0.14] transition-colors whitespace-nowrap"
               >
                 <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 <span>Từ chối</span>
@@ -1163,6 +1184,19 @@ export function VideoDetailView({
                   value={segTags}
                   onChange={(e) => setSegTags(e.target.value)}
                   className="lux-input w-full rounded-lg px-2.5 py-1.5 text-slate-100"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-slate-400">
+                  Lời thoại phân cảnh (nhận diện từ âm thanh)
+                </label>
+                <textarea
+                  rows={2}
+                  value={segDialogue}
+                  onChange={(e) => setSegDialogue(e.target.value)}
+                  placeholder="Không có thoại hoặc chưa tách thoại cho phân cảnh này..."
+                  className="lux-input w-full rounded-lg p-2 text-slate-100 placeholder:text-slate-500"
                 />
               </div>
             </div>

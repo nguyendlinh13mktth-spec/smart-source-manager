@@ -1,10 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   ChevronDown,
   ChevronRight,
-  Database,
   Film,
   FolderOpen,
   Layers,
@@ -30,8 +28,6 @@ interface DashboardViewProps {
   scripts: VideoScriptProject[];
   matchedScriptScenesCount: number;
   totalScriptScenesCount: number;
-  includeScaleArchive: boolean;
-  onToggleScaleArchive: (next: boolean) => void;
   isDiscovering: boolean;
   onDiscoverCategories: () => Promise<void>;
   onRespondSuggestion: (id: string, status: 'accepted' | 'dismissed') => Promise<void>;
@@ -48,8 +44,6 @@ export function DashboardView({
   scripts,
   matchedScriptScenesCount,
   totalScriptScenesCount,
-  includeScaleArchive,
-  onToggleScaleArchive,
   onNavigateToLibrary,
   onOpenVideo,
   onRunBatchShowcase,
@@ -60,7 +54,7 @@ export function DashboardView({
 
   const overview = useMemo(() => {
     const videoMap = new Map(videos.map((v) => [v.id, v]));
-    const plan = buildFolderDistributionPlan(scripts, videos, true, includeScaleArchive);
+    const plan = buildFolderDistributionPlan(scripts, videos, true);
     const matchedBuckets = plan.buckets.filter((b) => b.id.startsWith('ufb_script_'));
     const unusedBuckets = plan.buckets.filter((b) => !b.id.startsWith('ufb_script_'));
     const bucketByScriptId = new Map(
@@ -68,18 +62,13 @@ export function DashboardView({
     );
 
     const usedVideoIds = new Set<string>();
-    let hiddenArchiveMatchCount = 0;
     let totalConfirmedAll = 0;
 
     for (const sc of scripts) {
       for (const row of sc.scenes) {
         if (row.confirmedForEdit) totalConfirmedAll += 1;
-        if (row.matchedVideoId) {
-          if (videoMap.has(row.matchedVideoId)) {
-            usedVideoIds.add(row.matchedVideoId);
-          } else {
-            hiddenArchiveMatchCount += 1;
-          }
+        if (row.matchedVideoId && videoMap.has(row.matchedVideoId)) {
+          usedVideoIds.add(row.matchedVideoId);
         }
       }
     }
@@ -102,10 +91,9 @@ export function DashboardView({
       usedPct,
       unusedPct,
       maxUnusedBucketCount,
-      hiddenArchiveMatchCount,
       totalConfirmedAll,
     };
-  }, [scripts, videos, includeScaleArchive]);
+  }, [scripts, videos]);
 
   // SVG Donut geometry (r = 42, circumference = 263.89)
   const radius = 42;
@@ -113,96 +101,110 @@ export function DashboardView({
   const usedDash = (overview.usedPct / 100) * circumference;
 
   return (
-    <div className="space-y-8">
-      {/* Phần đầu thoáng: tiêu đề editorial + 2 thao tác & dải 4 số liệu phẳng */}
-      <section className="space-y-6">
+    <div className="space-y-10">
+      {/* Phần đầu editorial thoáng trực tiếp trên nền đêm đèn lồng */}
+      <section className="space-y-8">
         <div className="flex flex-wrap items-end justify-between gap-6">
-          <div className="space-y-1.5">
-            <h2 className="font-display text-2xl lg:text-3xl font-semibold tracking-[0.015em] text-amber-50">
+          <div className="space-y-2 max-w-2xl">
+            <h2 className="font-display text-3xl lg:text-4xl font-medium tracking-[0.015em] text-amber-50">
               Tổng quan Kịch bản &amp; Nguồn Video
             </h2>
-            <p className="text-xs text-slate-400">
-              Toàn cảnh phân bổ source vào kịch bản và các thư mục còn lại
+            <p className="text-xs leading-relaxed text-slate-400">
+              Toàn cảnh phân bổ source vào kịch bản và cấu trúc thư mục sẵn sàng dựng phim
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => onToggleScaleArchive(!includeScaleArchive)}
-              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-200 ${
-                includeScaleArchive
-                  ? 'border border-amber-300/45 bg-amber-300/[0.12] text-amber-100 shadow-[0_0_18px_rgba(245,158,11,0.14)]'
-                  : 'lux-btn-ghost'
-              }`}
-            >
-              <Database className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-              <span>{includeScaleArchive ? 'Kho 1.000: Bật' : 'Bật kho 1.000'}</span>
-            </button>
-
+          {videos.some((v) => v.segments.length > 0) && (
             <button
               type="button"
               onClick={onRunBatchShowcase}
-              className="lux-btn-ghost inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0"
+              className="lux-btn-ghost inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium whitespace-nowrap shrink-0"
             >
               <Layers className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
-              <span>{includeScaleArchive ? 'Chạy lô 1.000' : 'Chạy lô'}</span>
+              <span>Chạy lô</span>
             </button>
-          </div>
+          )}
         </div>
 
-        {/* 4 số liệu lõi phẳng với đường phân cách mảnh */}
-        <div className="grid grid-cols-2 gap-y-5 border-y border-amber-200/[0.08] py-6 sm:grid-cols-4 sm:divide-x sm:divide-amber-200/[0.08]">
-          <div className="sm:pr-6">
-            <div className="text-xs font-medium text-slate-400">Kịch bản</div>
-            <div className="mt-1.5 flex items-baseline gap-2.5 text-2xl lg:text-3xl font-semibold text-amber-50 tabular-nums">
-              <span>{scripts.length}</span>
-              <span className="text-xs font-normal text-slate-400 tabular-nums">
+        {/* 4 khối số liệu editorial: Số lớn nổi bật trên nền, nhãn rõ nét căn giữa cân đối */}
+        <div className="grid grid-cols-2 gap-8 border-y border-white/[0.08] py-8 lg:py-9 sm:grid-cols-4 sm:gap-0 sm:divide-x sm:divide-white/[0.07]">
+          <div className="flex flex-col items-center justify-center text-center sm:px-6">
+            <div className="font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight text-amber-50 tabular-nums leading-none drop-shadow-[0_2px_18px_rgba(253,230,138,0.16)]">
+              {scripts.length}
+            </div>
+            <div className="mt-3.5 flex items-center justify-center gap-2 text-[11px] font-medium uppercase tracking-[0.16em] text-slate-400">
+              <span>Kịch bản</span>
+              <span className="text-slate-600" aria-hidden="true">/</span>
+              <span className="text-amber-200/90 tabular-nums whitespace-nowrap">
                 {totalScriptScenesCount} cảnh
               </span>
             </div>
           </div>
 
-          <div className="sm:px-6">
-            <div className="text-xs font-medium text-slate-400">Tổng Source</div>
-            <div className="mt-1.5 flex items-baseline gap-2.5 text-2xl lg:text-3xl font-semibold text-amber-200 tabular-nums">
-              <span>{videos.length.toLocaleString('vi-VN')}</span>
-              <span className="text-xs font-normal text-slate-400 tabular-nums">
+          <div className="flex flex-col items-center justify-center text-center sm:px-6">
+            <div className="font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight text-amber-200 tabular-nums leading-none drop-shadow-[0_2px_20px_rgba(251,191,36,0.22)]">
+              {videos.length.toLocaleString('vi-VN')}
+            </div>
+            <div className="mt-3.5 flex items-center justify-center gap-2 text-[11px] font-medium uppercase tracking-[0.16em] text-slate-400">
+              <span>Tổng Source</span>
+              <span className="text-slate-600" aria-hidden="true">/</span>
+              <span className="text-amber-200/90 tabular-nums whitespace-nowrap">
                 {overview.plan.buckets.length} folder
               </span>
             </div>
           </div>
 
-          <div className="sm:px-6">
-            <div className="text-xs font-medium text-slate-400">Đã khớp Cảnh</div>
-            <div className="mt-1.5 text-2xl lg:text-3xl font-semibold text-amber-300 tabular-nums">
-              {matchedScriptScenesCount}/{totalScriptScenesCount}
+          <div className="flex flex-col items-center justify-center text-center sm:px-6">
+            <div className="font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight text-amber-300 tabular-nums leading-none drop-shadow-[0_2px_22px_rgba(245,158,11,0.26)]">
+              {matchedScriptScenesCount}
+              <span className="text-2xl lg:text-3xl font-medium text-slate-400/75">/{totalScriptScenesCount}</span>
+            </div>
+            <div className="mt-3.5 text-[11px] font-medium uppercase tracking-[0.16em] text-slate-300">
+              Đã khớp Cảnh
             </div>
           </div>
 
-          <div className="sm:pl-6">
-            <div className="text-xs font-medium text-slate-400">Đã chốt Edit</div>
-            <div className="mt-1.5 text-2xl lg:text-3xl font-semibold text-emerald-300 tabular-nums">
-              {overview.totalConfirmedAll}/{totalScriptScenesCount}
+          <div className="flex flex-col items-center justify-center text-center sm:px-6">
+            <div className="flex items-center justify-center gap-3 font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight text-amber-100 tabular-nums leading-none drop-shadow-[0_2px_18px_rgba(253,230,138,0.18)]">
+              <span>
+                {overview.totalConfirmedAll}
+                <span className="text-2xl lg:text-3xl font-medium text-slate-400/75">/{totalScriptScenesCount}</span>
+              </span>
+              {overview.totalConfirmedAll > 0 && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
+              )}
+            </div>
+            <div className="mt-3.5 text-[11px] font-medium uppercase tracking-[0.16em] text-slate-300">
+              Đã chốt Edit
             </div>
           </div>
         </div>
 
-        {overview.hiddenArchiveMatchCount > 0 && !includeScaleArchive && (
-          <div className="lux-glass-subtle flex flex-wrap items-center justify-between gap-4 rounded-2xl border-amber-300/25 px-5 py-3.5 text-xs">
-            <div className="flex items-center gap-2.5 text-amber-100">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
-              <span>
-                Có <strong className="font-semibold text-amber-200 tabular-nums">{overview.hiddenArchiveMatchCount}</strong> cảnh khớp với Kho 1.000 video (đang tắt).
-              </span>
+        {videos.length === 0 && scripts.length === 0 && (
+          <div className="lux-glass-subtle flex flex-wrap items-center justify-between gap-4 rounded-2xl px-6 py-4 text-xs">
+            <div className="space-y-1">
+              <div className="font-medium text-amber-100">Kho làm việc đang trống — sẵn sàng nạp dữ liệu thật</div>
+              <p className="text-slate-400">
+                Bắt đầu từ Bước 01 để nhập kịch bản (Google Sheets / bảng CSV), sau đó qua Bước 02 để cấp quyền chọn thư mục source trên máy.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onToggleScaleArchive(true)}
-              className="lux-btn-gold rounded-xl px-3.5 py-1.5 text-xs whitespace-nowrap shrink-0"
-            >
-              Bật để xem đủ
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigateToScripts()}
+                className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs"
+              >
+                <span>01 · Nhập Kịch bản</span>
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateToLibrary()}
+                className="lux-btn-ghost rounded-xl px-4 py-2 text-xs font-medium"
+              >
+                02 · Nguồn &amp; Chia
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -211,7 +213,7 @@ export function DashboardView({
       <section className="lux-glass rounded-2xl p-6 lg:p-8">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-center">
           {/* Cột trái: Donut Chart phát sáng ấm */}
-          <div className="flex flex-col sm:flex-row items-center gap-8 lg:col-span-5 lg:border-r lg:border-amber-200/[0.08] lg:pr-8">
+          <div className="flex flex-col sm:flex-row items-center gap-8 lg:col-span-5 lg:border-r lg:border-white/[0.06] lg:pr-8">
             <div className="relative h-36 w-36 shrink-0">
               <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90 overflow-visible" aria-hidden="true">
                 <defs>
@@ -234,7 +236,7 @@ export function DashboardView({
                   r={radius}
                   fill="none"
                   stroke="rgba(255, 255, 255, 0.06)"
-                  strokeWidth="7.5"
+                  strokeWidth="6.5"
                 />
                 {videos.length > 0 && (
                   <>
@@ -243,8 +245,8 @@ export function DashboardView({
                       cy="50"
                       r={radius}
                       fill="none"
-                      stroke="rgba(129, 140, 248, 0.42)"
-                      strokeWidth="7.5"
+                      stroke="rgba(255, 255, 255, 0.14)"
+                      strokeWidth="6.5"
                       strokeDasharray={circumference}
                       strokeDashoffset={0}
                     />
@@ -255,7 +257,7 @@ export function DashboardView({
                       fill="none"
                       stroke="url(#luxDonutGold)"
                       filter="url(#luxDonutGlow)"
-                      strokeWidth="7.5"
+                      strokeWidth="6.5"
                       strokeDasharray={`${usedDash} ${circumference}`}
                       strokeDashoffset={0}
                       strokeLinecap="round"
@@ -264,34 +266,31 @@ export function DashboardView({
                 )}
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="text-2xl font-semibold text-amber-50 tabular-nums">
+                <span className="font-display text-2xl font-medium text-amber-50 tabular-nums">
                   {videos.length.toLocaleString('vi-VN')}
                 </span>
-                <span className="text-[11px] text-slate-400">source</span>
+                <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400">source</span>
               </div>
             </div>
 
-            <div className="space-y-3.5 text-xs w-full sm:w-auto">
-              <div className="flex items-center justify-between sm:justify-start gap-4">
-                <span className="inline-flex items-center gap-2 text-slate-300">
-                  <span className="h-2 w-2 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.65)]" aria-hidden="true" />
+            <div className="space-y-4 text-xs w-full sm:w-auto">
+              <div className="flex items-center justify-between sm:justify-start gap-5">
+                <span className="inline-flex items-center gap-2.5 text-slate-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.65)]" aria-hidden="true" />
                   Vào Kịch bản
                 </span>
-                <span className="font-semibold text-amber-200 tabular-nums">
+                <span className="font-semibold text-amber-200 tabular-nums whitespace-nowrap">
                   {overview.usedCount.toLocaleString('vi-VN')} ({overview.usedPct}%)
                 </span>
               </div>
-              <div className="flex items-center justify-between sm:justify-start gap-4">
-                <span className="inline-flex items-center gap-2 text-slate-300">
-                  <span className="h-2 w-2 rounded-full bg-indigo-400/75" aria-hidden="true" />
+              <div className="flex items-center justify-between sm:justify-start gap-5">
+                <span className="inline-flex items-center gap-2.5 text-slate-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-white/30" aria-hidden="true" />
                   Source dư
                 </span>
-                <span className="font-semibold text-indigo-200/90 tabular-nums">
+                <span className="font-medium text-slate-300 tabular-nums whitespace-nowrap">
                   {overview.unusedCount.toLocaleString('vi-VN')} ({overview.unusedPct}%)
                 </span>
-              </div>
-              <div className="border-t border-amber-200/[0.08] pt-3 text-[11px] text-slate-400 tabular-nums">
-                {overview.matchedBuckets.length} thư mục Kịch bản · {overview.unusedBuckets.length} thư mục Dư
               </div>
             </div>
           </div>
@@ -299,7 +298,7 @@ export function DashboardView({
           {/* Cột phải: Phân bổ các Thư mục Source dư */}
           <div className="space-y-5 lg:col-span-7">
             <div className="flex items-center justify-between gap-4">
-              <h3 className="font-display text-xl font-semibold tracking-[0.015em] text-amber-50">
+              <h3 className="font-display text-xl font-medium tracking-[0.015em] text-amber-50">
                 Phân nhóm <span className="font-body text-lg tabular-nums">{overview.unusedCount.toLocaleString('vi-VN')}</span> Source dư
               </h3>
               <button
@@ -312,7 +311,11 @@ export function DashboardView({
               </button>
             </div>
 
-            {overview.unusedBuckets.length === 0 ? (
+            {videos.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                Chưa có video nguồn nào được liên kết từ máy.
+              </div>
+            ) : overview.unusedBuckets.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 Toàn bộ source hiện tại đã được phân vào kịch bản.
               </div>
@@ -332,13 +335,13 @@ export function DashboardView({
                           onClick={() => (firstVidId ? onOpenVideo(firstVidId) : onNavigateToLibrary())}
                           className="flex min-w-0 items-center gap-2.5 text-left text-slate-200 hover:text-amber-100 transition-colors"
                         >
-                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-300/85" strokeWidth={1.5} aria-hidden="true" />
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
                           <span className="truncate font-medium">{bucket.folderName}</span>
                           <span className="hidden sm:inline truncate text-[11px] text-slate-500">
-                            · {bucket.reusableFor}
+                            — {bucket.reusableFor}
                           </span>
                         </button>
-                        <span className="shrink-0 font-medium text-amber-200 tabular-nums">
+                        <span className="shrink-0 font-medium text-amber-200 tabular-nums whitespace-nowrap">
                           {bucket.videoIds.length.toLocaleString('vi-VN')} file
                         </span>
                       </div>
@@ -357,32 +360,36 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* Danh sách Tiến độ từng Kịch bản — thoáng, chỉ giữ thông tin cốt lõi */}
+      {/* Danh sách Tiến độ từng Kịch bản — CSS Grid thẳng hàng, không cắt cụt tiêu đề */}
       <section className="lux-glass rounded-2xl p-6 lg:p-8 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-amber-200/[0.08] pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
           <div className="flex flex-wrap items-center gap-6">
-            <h3 className="font-display text-xl font-semibold tracking-[0.015em] text-amber-50">
-              Tiến độ Kịch bản <span className="font-body text-base font-normal text-amber-200/80 tabular-nums">({scripts.length})</span>
+            <h3 className="font-display text-xl lg:text-2xl font-medium tracking-[0.015em] text-amber-50">
+              Tiến độ Kịch bản{' '}
+              <span className="font-body text-base font-normal text-amber-200/75 tabular-nums">
+                ({scripts.length})
+              </span>
             </h3>
-            <div className="hidden sm:flex items-center gap-4 text-[11px] text-slate-400">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" /> Chốt
+            <div className="hidden sm:flex items-center gap-5 text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-1 w-4 rounded-full bg-amber-300 shadow-[0_0_6px_rgba(251,191,36,0.5)]" aria-hidden="true" />
+                Đã chốt
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true" /> Đã khớp
+              <span className="inline-flex items-center gap-2">
+                <span className="h-1 w-4 rounded-full bg-amber-200/50" aria-hidden="true" />
+                Đã khớp
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-indigo-400/80" aria-hidden="true" /> Kho 1.000
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-white/20" aria-hidden="true" /> Thiếu
+              <span className="inline-flex items-center gap-2">
+                <span className="h-1 w-4 rounded-full bg-white/[0.12]" aria-hidden="true" />
+                Thiếu
               </span>
             </div>
           </div>
+
           <button
             type="button"
             onClick={() => onNavigateToScripts()}
-            className="inline-flex items-center gap-1 text-xs font-medium text-amber-200 hover:text-amber-100 whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-200 hover:text-amber-100 whitespace-nowrap transition-colors"
           >
             <span>Quản lý Kịch bản</span>
             <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
@@ -390,7 +397,7 @@ export function DashboardView({
         </div>
 
         {scripts.length === 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-4 py-6 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-4 py-8 text-xs text-slate-400">
             <span>Chưa có kịch bản nào được nạp.</span>
             <button
               type="button"
@@ -401,80 +408,84 @@ export function DashboardView({
             </button>
           </div>
         ) : (
-          <div className="divide-y divide-amber-200/[0.06]">
+          <div className="divide-y divide-white/[0.06]">
             {scripts.map((sc, idx) => {
               const isExpanded = expandedScriptId === sc.id;
               const bucket = overview.bucketByScriptId.get(sc.id);
               const matchedInPool = sc.scenes.filter(
                 (r) => r.matchedVideoId && overview.videoMap.has(r.matchedVideoId),
               );
-              const uniqueFiles = new Set(matchedInPool.map((r) => r.matchedVideoId));
               const confirmed = sc.scenes.filter((r) => r.confirmedForEdit).length;
+              const isFullyConfirmed = confirmed === sc.scenes.length && sc.scenes.length > 0;
 
               return (
                 <div key={sc.id}>
-                  <div className="flex flex-wrap items-center justify-between gap-4 py-4 hover:bg-white/[0.02] px-2.5 rounded-xl transition-colors">
+                  <div className="grid grid-cols-1 gap-3 py-4 px-2 rounded-xl hover:bg-white/[0.02] transition-colors lg:grid-cols-[70px_1fr_140px_72px_64px] lg:items-center lg:gap-4">
+                    {/* Col 1: KB code + expand toggle */}
                     <button
                       type="button"
                       onClick={() => setExpandedScriptId(isExpanded ? null : sc.id)}
-                      className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
+                      className="flex items-center gap-2 text-left"
                     >
                       {isExpanded ? (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.5} aria-hidden="true" />
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-amber-300/80" strokeWidth={1.5} aria-hidden="true" />
                       ) : (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.5} aria-hidden="true" />
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" strokeWidth={1.5} aria-hidden="true" />
                       )}
-                      <span className="text-xs font-semibold text-amber-300 tabular-nums shrink-0">
+                      <span className="text-xs font-semibold text-amber-300 tabular-nums whitespace-nowrap">
                         KB{String(idx + 1).padStart(2, '0')}
                       </span>
-                      <span className="truncate text-[13px] font-medium text-slate-100">
+                    </button>
+
+                    {/* Col 2: Full readable Title (clean 2-line wrap, never awkwardly cut mid-word) */}
+                    <button
+                      type="button"
+                      onClick={() => setExpandedScriptId(isExpanded ? null : sc.id)}
+                      className="min-w-0 text-left space-y-0.5"
+                    >
+                      <div className="text-[13px] font-medium leading-snug text-slate-100 hover:text-amber-100 transition-colors">
                         {sc.title}
-                      </span>
+                      </div>
                       {bucket && (
-                        <span className="hidden lg:inline truncate max-w-[180px] text-[11px] text-slate-500">
-                          / {bucket.folderName}
-                        </span>
+                        <div className="text-[11px] text-slate-500">
+                          {bucket.folderName}
+                        </div>
                       )}
                     </button>
 
-                    <div className="flex items-center gap-5 shrink-0">
-                      <div
-                        className="flex items-center gap-1"
-                        title={`${matchedInPool.length}/${sc.scenes.length} cảnh có source`}
-                      >
-                        {sc.scenes.slice(0, 12).map((row) => {
-                          const inPool = Boolean(row.matchedVideoId && overview.videoMap.has(row.matchedVideoId));
-                          const inHiddenArchive = Boolean(row.matchedVideoId && !inPool);
-                          const color = row.confirmedForEdit
-                            ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.45)]'
-                            : inPool
-                              ? 'bg-amber-300/90'
-                              : inHiddenArchive
-                                ? 'bg-indigo-400/75'
-                                : 'bg-white/12';
-                          return <span key={row.id} className={`h-1.5 w-3 rounded-full ${color}`} />;
-                        })}
-                        {sc.scenes.length > 12 && (
-                          <span className="text-[10px] text-slate-500 tabular-nums">
-                            +{sc.scenes.length - 12}
-                          </span>
-                        )}
-                      </div>
+                    {/* Col 3: Ultra-thin (h-1) segmented champagne-gold progress track */}
+                    <div
+                      className="flex h-1 w-full max-w-[160px] items-center gap-[2px] overflow-hidden rounded-full"
+                      title={`${matchedInPool.length}/${sc.scenes.length} khớp · ${confirmed}/${sc.scenes.length} chốt`}
+                    >
+                      {sc.scenes.map((row) => {
+                        const inPool = Boolean(row.matchedVideoId && overview.videoMap.has(row.matchedVideoId));
+                        const segClass = row.confirmedForEdit
+                          ? 'bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.55)]'
+                          : inPool
+                            ? 'bg-amber-200/50'
+                            : 'bg-white/[0.10]';
+                        return <span key={row.id} className={`h-full flex-1 rounded-full ${segClass}`} />;
+                      })}
+                    </div>
 
-                      <span className="w-12 text-right text-xs font-medium tabular-nums text-amber-200">
+                    {/* Col 4: Matched ratio + tiny 6px status dot when fully confirmed */}
+                    <div className="flex items-center gap-1.5 text-xs font-medium tabular-nums text-amber-200 lg:justify-end whitespace-nowrap">
+                      {isFullyConfirmed && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>
                         {matchedInPool.length}/{sc.scenes.length}
                       </span>
-                      <span className="hidden sm:inline w-14 text-right text-xs tabular-nums text-slate-400">
-                        {uniqueFiles.size} file
-                      </span>
-                      <span className="hidden md:inline w-16 text-right text-xs font-medium tabular-nums text-emerald-300">
-                        {confirmed}/{sc.scenes.length} chốt
-                      </span>
+                      <span className="text-[11px] font-normal text-slate-500 lg:hidden">khớp</span>
+                    </div>
 
+                    {/* Col 5: Action */}
+                    <div className="flex lg:justify-end">
                       <button
                         type="button"
                         onClick={() => onNavigateToReview(sc.id)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-300 hover:text-emerald-200 whitespace-nowrap transition-colors"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-amber-200 hover:text-amber-100 whitespace-nowrap transition-colors"
                       >
                         <span>Xuất</span>
                         <ArrowRight className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
@@ -483,7 +494,7 @@ export function DashboardView({
                   </div>
 
                   {isExpanded && (
-                    <div className="mb-3 ml-8 border-l border-amber-200/[0.1] pl-5 py-2 space-y-2">
+                    <div className="mb-4 ml-6 border-l border-white/[0.08] pl-5 py-2 space-y-2.5">
                       {sc.scenes.map((row, rIdx) => {
                         const vid = row.matchedVideoId
                           ? overview.videoMap.get(row.matchedVideoId)
@@ -495,32 +506,28 @@ export function DashboardView({
                         return (
                           <div
                             key={row.id}
-                            className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs"
+                            className="flex flex-wrap items-center justify-between gap-3 py-1 text-xs"
                           >
-                            <div className="flex min-w-0 items-center gap-2.5 text-slate-300">
-                              <span className="text-[11px] text-slate-500 tabular-nums">
+                            <div className="flex min-w-0 flex-1 items-baseline gap-2.5 text-slate-300">
+                              <span className="text-[11px] font-medium text-amber-200/80 tabular-nums shrink-0">
                                 C{row.sceneNumber || rIdx + 1}
                               </span>
-                              <span className="truncate">{row.location || row.visualShot}</span>
+                              <span className="leading-snug">{row.location || row.visualShot}</span>
                             </div>
                             {vid ? (
                               <button
                                 type="button"
                                 onClick={() => onOpenVideo(vid.id, seg?.id)}
-                                className="inline-flex items-center gap-1.5 text-[11px] text-amber-200 hover:text-amber-100 transition-colors"
+                                className="inline-flex items-center gap-2 text-[11px] text-amber-200 hover:text-amber-100 transition-colors shrink-0"
                               >
                                 <Film className="h-3 w-3 text-amber-300" strokeWidth={1.5} aria-hidden="true" />
-                                <span className="max-w-[220px] truncate">{vid.filename}</span>
+                                <span className="max-w-[240px] truncate">{vid.filename}</span>
                                 {seg && (
                                   <span className="text-slate-400 tabular-nums">
                                     [{seg.startTimecode}–{seg.endTimecode}]
                                   </span>
                                 )}
                               </button>
-                            ) : row.matchedVideoId ? (
-                              <span className="text-[11px] text-indigo-300">
-                                Kho 1.000 (đang tắt)
-                              </span>
                             ) : (
                               <span className="text-[11px] text-slate-500">Chưa gắn</span>
                             )}

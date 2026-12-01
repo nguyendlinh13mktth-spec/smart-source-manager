@@ -36,6 +36,7 @@ export interface VideoLevelAnalysis {
   potentialEditingUsage: string[];
   tags: string[];
   qualityObservations: string;
+  spokenDialogue?: string;
   confidenceScore: number;
   analyzedAt: string;
   analysisMethod: 'gemini-frame-sampling' | 'sample-catalog';
@@ -62,6 +63,7 @@ export interface SceneSegment {
   categories: string[];
   tags: string[];
   potentialEditingUsage: string;
+  spokenDialogue?: string;
   confidenceScore: number;
   reviewStatus: ReviewStatus;
   boundarySource: BoundarySource;
@@ -122,6 +124,8 @@ export interface EngineSettings {
   fastBatchMode?: boolean;
   customClassificationInstructions: string;
   preferStrictUnknownFallback: boolean;
+  matchingMode?: 'dialogue_flexible' | 'visual_only';
+  dialogueMatchThreshold?: number;
   runtimeMode: 'ai-studio-browser-demo' | 'windows-local-hybrid';
   localWatchDirectory: string;
 }
@@ -154,6 +158,9 @@ export interface SystemCapabilities {
   cudaNvdecAvailable: boolean;
   storageDriver: string;
   videoProcessingAdapter: string;
+  serverPlatform?: string;
+  serverHostname?: string;
+  supportsLocalDiskScan?: boolean;
   notes: string[];
 }
 
@@ -162,6 +169,12 @@ export interface SampledFramePayload {
   timecode: string;
   mimeType: 'image/jpeg';
   base64Data: string;
+}
+
+export interface SampledAudioPayload {
+  mimeType: 'audio/wav';
+  base64Data: string;
+  durationSec: number;
 }
 
 export interface SearchResultSegment {
@@ -189,6 +202,8 @@ export interface ScriptSceneRow {
   matchedSegmentId?: string;
   matchConfidence?: number;
   matchReason?: string;
+  needsManualReview?: boolean;
+  matchDeviationNote?: string;
   alternativeMatches?: Array<{
     videoId: string;
     segmentId?: string;
@@ -199,12 +214,28 @@ export interface ScriptSceneRow {
   confirmedForEdit?: boolean;
 }
 
+export interface GoogleSheetTabInfo {
+  gid: string;
+  name: string;
+  isPromotion: boolean;
+}
+
+export interface SheetTabInspectionResult {
+  fileId: string;
+  spreadsheetTitle?: string;
+  urlGid?: string;
+  tabs: GoogleSheetTabInfo[];
+  promotionTabs: GoogleSheetTabInfo[];
+}
+
 export interface VideoScriptProject {
   id: string;
   title: string;
   approvalStatus: string;
   sourceType: 'google-sheet-link' | 'pasted-table' | 'csv-upload' | 'sample-template';
   sourceUrl?: string;
+  sheetTabName?: string;
+  spreadsheetTitle?: string;
   createdAt: string;
   updatedAt: string;
   scenes: ScriptSceneRow[];
@@ -235,6 +266,10 @@ export interface BatchLinkImportItemResult {
   importedCount: number;
   titles: string[];
   error?: string;
+  needsTabSelection?: boolean;
+  spreadsheetTitle?: string;
+  tabs?: GoogleSheetTabInfo[];
+  promotionTabs?: GoogleSheetTabInfo[];
 }
 
 export interface LibrarySummaryStats {

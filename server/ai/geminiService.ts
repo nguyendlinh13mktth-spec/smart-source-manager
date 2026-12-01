@@ -3,6 +3,7 @@ import type {
   AICategorySuggestion,
   CategoryNode,
   EngineSettings,
+  SampledAudioPayload,
   SampledFramePayload,
   SceneSegment,
   VideoAsset,
@@ -59,15 +60,17 @@ export interface FullAnalysisResult {
 export async function analyzeVideoWithFrames(params: {
   video: VideoAsset;
   frames: SampledFramePayload[];
+  audioClip?: SampledAudioPayload;
   categories: CategoryNode[];
   settings: EngineSettings;
   customInstructions?: string;
 }): Promise<FullAnalysisResult> {
-  const { video, frames, categories, settings, customInstructions } = params;
+  const { video, frames, audioClip, categories, settings, customInstructions } = params;
   if (!frames || frames.length === 0) {
     throw new Error('No sampled video frames were provided for multimodal analysis.');
   }
 
+  const hasAudio = Boolean(audioClip?.base64Data);
   const ai = getGeminiClient();
   const promptText = buildVideoAndScenePrompt({
     video,
@@ -75,6 +78,7 @@ export async function analyzeVideoWithFrames(params: {
     categories,
     settings,
     customInstructions,
+    hasAudio,
   });
 
   const parts = [
@@ -84,6 +88,16 @@ export async function analyzeVideoWithFrames(params: {
         data: frame.base64Data,
       },
     })),
+    ...(audioClip?.base64Data
+      ? [
+          {
+            inlineData: {
+              mimeType: audioClip.mimeType,
+              data: audioClip.base64Data,
+            },
+          },
+        ]
+      : []),
     { text: promptText },
   ];
 
@@ -112,6 +126,7 @@ export async function analyzeVideoWithFrames(params: {
               potentialEditingUsage: { type: Type.ARRAY, items: { type: Type.STRING } },
               tags: { type: Type.ARRAY, items: { type: Type.STRING } },
               qualityObservations: { type: Type.STRING },
+              spokenDialogue: { type: Type.STRING },
               confidenceScore: { type: Type.NUMBER },
             },
             required: [
@@ -127,6 +142,7 @@ export async function analyzeVideoWithFrames(params: {
               'potentialEditingUsage',
               'tags',
               'qualityObservations',
+              'spokenDialogue',
               'confidenceScore',
             ],
           },
@@ -148,6 +164,7 @@ export async function analyzeVideoWithFrames(params: {
                 categories: { type: Type.ARRAY, items: { type: Type.STRING } },
                 tags: { type: Type.ARRAY, items: { type: Type.STRING } },
                 potentialEditingUsage: { type: Type.STRING },
+                spokenDialogue: { type: Type.STRING },
                 confidenceScore: { type: Type.NUMBER },
               },
               required: [
@@ -164,6 +181,7 @@ export async function analyzeVideoWithFrames(params: {
                 'categories',
                 'tags',
                 'potentialEditingUsage',
+                'spokenDialogue',
                 'confidenceScore',
               ],
             },
@@ -195,6 +213,7 @@ export async function analyzeVideoWithFrames(params: {
       categories: string[];
       tags: string[];
       potentialEditingUsage: string;
+      spokenDialogue?: string;
       confidenceScore: number;
     }>;
   };
@@ -221,6 +240,7 @@ export async function analyzeVideoWithFrames(params: {
     potentialEditingUsage: parsed.videoLevel.potentialEditingUsage ?? [],
     tags: parsed.videoLevel.tags ?? [],
     qualityObservations: parsed.videoLevel.qualityObservations || 'Unknown',
+    spokenDialogue: parsed.videoLevel.spokenDialogue?.trim() || 'Không có thoại',
     confidenceScore: Math.min(1, Math.max(0, Number(parsed.videoLevel.confidenceScore) || 0.75)),
     analyzedAt: now,
     analysisMethod: 'gemini-frame-sampling',
@@ -259,6 +279,7 @@ export async function analyzeVideoWithFrames(params: {
           : [seg.category || videoAnalysis.mainCategory],
       tags: seg.tags ?? [],
       potentialEditingUsage: seg.potentialEditingUsage || 'General B-roll',
+      spokenDialogue: seg.spokenDialogue?.trim() || 'Không có thoại',
       confidenceScore: confidence,
       reviewStatus: confidence < 0.78 ? 'needs_review' : 'analyzed',
       boundarySource: 'ai-semantic-grouping',
