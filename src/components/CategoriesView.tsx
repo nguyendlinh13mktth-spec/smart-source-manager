@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Check,
   Edit2,
   FolderTree,
@@ -30,7 +31,7 @@ interface CategoriesViewProps {
   onDiscoverCategories: () => Promise<void>;
   onRespondSuggestion: (id: string, status: 'accepted' | 'dismissed') => Promise<void>;
   onFilterLibraryByCategory: (categoryName: string) => void;
-  onDeriveCategories?: () => void;
+  onNavigateToLibrary?: () => void;
 }
 
 export function CategoriesView({
@@ -45,7 +46,7 @@ export function CategoriesView({
   onDiscoverCategories,
   onRespondSuggestion,
   onFilterLibraryByCategory,
-  onDeriveCategories,
+  onNavigateToLibrary,
 }: CategoriesViewProps) {
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -447,19 +448,19 @@ export function CategoriesView({
               </button>
             </div>
 
-            {onDeriveCategories && (
-              <div className="pt-1">
+            {onNavigateToLibrary && (
+              <p className="text-[11px] text-slate-400">
+                Thư mục theo kịch bản sẽ tự động tạo khi chạy{' '}
                 <button
                   type="button"
-                  onClick={() => {
-                    onDeriveCategories();
-                    setFeedback('Đã tự động tạo danh mục bám sát theo nội dung kịch bản!');
-                  }}
-                  className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium whitespace-nowrap"
+                  onClick={onNavigateToLibrary}
+                  className="inline-flex items-center gap-1 font-medium text-amber-200 hover:text-amber-100 underline decoration-amber-300/35 underline-offset-2"
                 >
-                  <span>🤖 Gợi ý Thư mục từ Kịch bản</span>
+                  <span>Chia Folder ở Bước 02</span>
+                  <ArrowRight className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
                 </button>
-              </div>
+                .
+              </p>
             )}
 
             {pendingSuggestions.length === 0 ? (

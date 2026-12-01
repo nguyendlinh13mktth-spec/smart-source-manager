@@ -21,6 +21,7 @@ import {
   Search,
   Square,
   Upload,
+  X,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import type {
@@ -32,7 +33,10 @@ import type {
   VideoScriptProject,
 } from '../types/media';
 import { formatFileSize, formatTimecode } from '../types/media';
-import { buildFolderDistributionPlan } from '../utils/folderSplitPreview';
+import {
+  buildFolderDistributionPlan,
+  buildSuggestedFoldersFromScripts,
+} from '../utils/folderSplitPreview';
 import {
   REVIEW_STATUS_LABELS,
   searchSegmentsAcrossLibrary,
@@ -66,7 +70,10 @@ interface SourceLibraryViewProps {
   onOpenFolderStage: (videoId: string) => void;
   onRunVisualBatch: (videoIds: string[]) => void;
   onAutoMatchAndOpenScript?: (scriptId: string) => Promise<void>;
-  onAutoMatchInLibrary?: (target: 'single' | 'all', scriptId?: string) => Promise<void>;
+  onAutoMatchInLibrary?: (
+    target: 'single' | 'all',
+    scriptId?: string,
+  ) => Promise<VideoScriptProject[] | void>;
   onOpenScriptsStep?: () => void;
   onOpenReviewStep?: () => void;
   onOrganizeUnusedSources?: (scriptId: string) => Promise<UnusedOrganizationPlan>;
@@ -75,6 +82,7 @@ interface SourceLibraryViewProps {
     includeMatchedScripts?: boolean;
   }) => Promise<UnusedOrganizationPlan>;
   onApplyFolderPlan?: (buckets: UnusedFolderBucket[]) => Promise<number>;
+  onNavigateToCategories?: () => void;
 }
 
 export type SearchMode = 'videos' | 'segments';
@@ -121,6 +129,8 @@ export function SourceLibraryView({
   onOpenReviewStep,
   onOrganizeUnusedSources,
   onOrganizeBatchFolders,
+  onApplyFolderPlan,
+  onNavigateToCategories,
 }: SourceLibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -140,6 +150,7 @@ export function SourceLibraryView({
   const [selectedBucketId, setSelectedBucketId] = useState<string | null>(null);
   const [showAllBucketsDetail, setShowAllBucketsDetail] = useState(false);
   const [stageAnimationKey, setStageAnimationKey] = useState(1);
+  const [folderActionNotice, setFolderActionNotice] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
   const aiPlanCacheRef = useRef<Map<string, UnusedOrganizationPlan>>(new Map());
   const [searchMode, setSearchMode] = useState<SearchMode>('videos');
@@ -206,7 +217,9 @@ export function SourceLibraryView({
     const matchedIds = new Set(
       allScenes.map((s) => s.matchedVideoId).filter(Boolean) as string[],
     );
-    const manualReviewCount = allScenes.filter((s) => Boolean(s.needsManualReview)).length;
+    const manualReviewCount = allScenes.filter(
+      (s) => Boolean(s.needsManualReview && !s.manualApproved),
+    ).length;
     const tokenSet = new Set<string>();
     const rawTokens = allScenes
       .map((s) => `${s.location} ${s.visualShot} ${s.dialogue} ${s.refCode}`)
@@ -239,6 +252,81 @@ export function SourceLibraryView({
       tokens: Array.from(tokenSet),
     };
   }, [effectiveTargetScripts]);
+
+  const handleRunMatchAndSplit = async () => {
+    setIsApplyingToScript(true);
+    try {
+      let latestAllScripts = scripts;
+      if (onAutoMatchInLibrary) {
+        const res = await onAutoMatchInLibrary(scopeTarget, effectiveTargetScripts[0]?.id);
+        if (Array.isArray(res) && res.length > 0) {
+          latestAllScripts = res;
+        }
+      } else if (onAutoMatchAndOpenScript && effectiveTargetScripts[0]) {
+        await onAutoMatchAndOpenScript(effectiveTargetScripts[0].id);
+      }
+
+      const nextIncludeMatched =
+        scopeTarget === 'all' && latestAllScripts.length > 1 ? true : includeMatchedInPlan;
+      if (scopeTarget === 'all' && latestAllScripts.length > 1) {
+        setIncludeMatchedInPlan(true);
+      }
+
+      const scopedLatest =
+        scopeTarget === 'all' && latestAllScripts.length > 0
+          ? latestAllScripts
+          : effectiveTargetScripts[0]
+            ? latestAllScripts.filter((s) => s.id === effectiveTargetScripts[0].id)
+            : latestAllScripts.slice(0, 1);
+
+      // Một lượt duy nhất: vừa khớp source & chia folder, vừa tự động gợi ý/tạo luôn thư mục mới từ kịch bản vào Cây Thư mục
+      const freshPlan = buildFolderDistributionPlan(
+        scopedLatest,
+        videos,
+        nextIncludeMatched,
+      );
+      const suggestedFromScripts = buildSuggestedFoldersFromScripts(
+        scopedLatest,
+        categories,
+        videos,
+      );
+
+      if (onApplyFolderPlan) {
+        const bucketsToApply: UnusedFolderBucket[] = freshPlan.buckets.filter(
+          (b) => b.folderName !== 'Cho_AI_Quet_Phan_Loai',
+        );
+        const existingBucketNames = new Set(
+          bucketsToApply.map((b) => b.folderName.trim().toLowerCase()),
+        );
+        for (const sug of suggestedFromScripts) {
+          if (sug.existsInCategories) continue;
+          if (existingBucketNames.has(sug.name.trim().toLowerCase())) continue;
+          existingBucketNames.add(sug.name.trim().toLowerCase());
+          bucketsToApply.push({
+            id: `ufb_sug_${sug.id}`,
+            folderName: sug.name,
+            parentGroup: sug.groupLabel,
+            reason: sug.description,
+            reusableFor: `${sug.sceneCount} cảnh từ kịch bản`,
+            videoIds: [],
+          });
+        }
+
+        if (bucketsToApply.length > 0) {
+          const updatedVideosCount = await onApplyFolderPlan(bucketsToApply);
+          setFolderActionNotice(
+            `Hoàn tất 1 lượt: đã khớp kịch bản, tự động tạo ${bucketsToApply.length} thư mục & phân loại ${updatedVideosCount} video.`,
+          );
+        }
+      }
+
+      setScriptScope('unused_organize');
+      setSearchMode('videos');
+      setStageAnimationKey((k) => k + 1);
+    } finally {
+      setIsApplyingToScript(false);
+    }
+  };
 
   const localUnusedPlan = useMemo(() => {
     if (effectiveTargetScripts.length === 0) return null;
@@ -809,24 +897,7 @@ export function SourceLibraryView({
                 <button
                   type="button"
                   disabled={isApplyingToScript || videos.length === 0}
-                  onClick={async () => {
-                    setIsApplyingToScript(true);
-                    try {
-                      if (onAutoMatchInLibrary) {
-                        await onAutoMatchInLibrary(scopeTarget, effectiveTargetScripts[0]?.id);
-                      } else if (onAutoMatchAndOpenScript && effectiveTargetScripts[0]) {
-                        await onAutoMatchAndOpenScript(effectiveTargetScripts[0].id);
-                      }
-                      if (scopeTarget === 'all' && scripts.length > 1) {
-                        setIncludeMatchedInPlan(true);
-                      }
-                      setScriptScope('unused_organize');
-                      setSearchMode('videos');
-                      setStageAnimationKey((k) => k + 1);
-                    } finally {
-                      setIsApplyingToScript(false);
-                    }
-                  }}
+                  onClick={() => void handleRunMatchAndSplit()}
                   className="lux-btn-gold inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
                 >
                   {isApplyingToScript ? (
@@ -880,6 +951,32 @@ export function SourceLibraryView({
                     {scriptSummary.refs.join(', ')}
                   </div>
                 )}
+              </div>
+            )}
+
+            {folderActionNotice && (
+              <div className="lux-glass-subtle flex items-center justify-between gap-3 rounded-xl border-emerald-400/25 px-4 py-2.5 text-xs text-emerald-200">
+                <div className="flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>{folderActionNotice}</span>
+                  {onNavigateToCategories && (
+                    <button
+                      type="button"
+                      onClick={onNavigateToCategories}
+                      className="ml-2 font-medium text-amber-200 underline decoration-amber-300/40 underline-offset-2 hover:text-amber-100"
+                    >
+                      Xem Cây Thư mục →
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Đóng thông báo"
+                  onClick={() => setFolderActionNotice(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+                </button>
               </div>
             )}
 

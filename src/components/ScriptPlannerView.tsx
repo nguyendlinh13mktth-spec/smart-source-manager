@@ -78,7 +78,6 @@ interface ScriptPlannerViewProps {
     matchingMode?: 'dialogue_flexible' | 'visual_only';
     dialogueMatchThreshold?: number;
   }) => Promise<number>;
-  onDeriveCategories?: () => void;
 }
 
 const SOURCE_TYPE_LABELS: Record<VideoScriptProject['sourceType'], string> = {
@@ -105,7 +104,6 @@ export function ScriptPlannerView({
   onOpenBatchFolderOrganizer,
   onUpdateMatchingSettings,
   onRematchAllScripts,
-  onDeriveCategories,
 }: ScriptPlannerViewProps) {
   const csvFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -533,7 +531,8 @@ export function ScriptPlannerView({
   const manualReviewTotal = useMemo(
     () =>
       scripts.reduce(
-        (sum, s) => sum + s.scenes.filter((r) => Boolean(r.needsManualReview)).length,
+        (sum, s) =>
+          sum + s.scenes.filter((r) => Boolean(r.needsManualReview && !r.manualApproved)).length,
         0,
       ),
     [scripts],
@@ -1055,19 +1054,6 @@ export function ScriptPlannerView({
                   </button>
                 )}
 
-                {onDeriveCategories && scripts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeriveCategories();
-                      setLocalNotice('Đã tạo và gợi ý các thư mục mới bám sát theo nội dung kịch bản!');
-                    }}
-                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-emerald-300 whitespace-nowrap"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                    <span>Gợi ý Thư mục từ Kịch bản</span>
-                  </button>
-                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1306,7 +1292,7 @@ export function ScriptPlannerView({
                       return Boolean(scene.matchedVideoId && videoMap.has(scene.matchedVideoId));
                     }
                     if (sceneFilter === 'manual_review') {
-                      return Boolean(scene.needsManualReview);
+                      return Boolean(scene.needsManualReview || scene.manualApproved);
                     }
                     return true;
                   })
@@ -1494,9 +1480,24 @@ export function ScriptPlannerView({
                           ) : scene.needsManualReview ? (
                             <div className="space-y-2.5 py-1">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-2 text-xs font-medium text-amber-200">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-300 shrink-0" aria-hidden="true" />
-                                  <span>Tách riêng · Duyệt chay ngoài</span>
+                                <span
+                                  className={`inline-flex items-center gap-2 text-xs font-medium ${
+                                    scene.manualApproved ? 'text-emerald-300' : 'text-amber-200'
+                                  }`}
+                                >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                      scene.manualApproved
+                                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
+                                        : 'bg-amber-300'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {scene.manualApproved
+                                      ? 'Đã duyệt cảnh · Duyệt chay ngoài'
+                                      : 'Tách riêng · Duyệt chay ngoài'}
+                                  </span>
                                 </span>
                                 {typeof scene.matchConfidence === 'number' && scene.matchConfidence > 0 && (
                                   <span className="text-[11px] text-slate-400 tabular-nums">

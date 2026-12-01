@@ -95,63 +95,6 @@ const NAV_GROUPS: Array<{
 
 const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
-function deriveCategoriesFromScripts(
-  importedScripts: VideoScriptProject[],
-  currentCategories: CategoryNode[],
-): CategoryNode[] {
-  if (importedScripts.length === 0) return currentCategories;
-
-  const topicMap = new Map<string, string>();
-  importedScripts.forEach((script) => {
-    const title = script.title.trim();
-    if (title && !topicMap.has(title)) {
-      topicMap.set(
-        title,
-        script.spreadsheetTitle
-          ? `Chủ đề từ bảng "${script.spreadsheetTitle}"`
-          : `Chiến dịch kịch bản: ${title}`,
-      );
-    }
-    script.scenes.forEach((scene) => {
-      const loc = scene.location?.trim();
-      if (loc && loc !== 'Chưa rõ bối cảnh' && !topicMap.has(loc)) {
-        topicMap.set(loc, `Bối cảnh quay: ${loc}`);
-      }
-    });
-  });
-
-  if (topicMap.size === 0) return currentCategories;
-
-  const now = new Date().toISOString();
-  const newNodes: CategoryNode[] = [];
-  let counter = 1;
-
-  for (const [name, desc] of topicMap.entries()) {
-    if (newNodes.length >= 8) break;
-    const id = `cat_script_${Date.now()}_${counter++}`;
-    newNodes.push({
-      id,
-      name,
-      description: desc,
-      parentId: null,
-      createdAt: now,
-    });
-  }
-
-  const promoNode = currentCategories.find((c) => /promotion|khuyen mai/i.test(c.name));
-  const combined = [
-    ...(promoNode ? [promoNode] : []),
-    ...newNodes,
-    ...currentCategories.filter(
-      (c) =>
-        c.id !== promoNode?.id &&
-        !newNodes.some((n) => n.name.toLowerCase() === c.name.toLowerCase()),
-    ),
-  ];
-
-  return combined;
-}
-
 export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [returnNav, setReturnNav] = useState<Exclude<NavSection, 'analysis'>>('library');
@@ -1078,9 +1021,6 @@ export default function App() {
   ) => {
     const res = await apiClient.importScriptLinks(urls, false, tabSelections);
     setScripts(res.scripts);
-    const derived = deriveCategoriesFromScripts(res.scripts, categories);
-    setCategories(derived);
-    void apiClient.saveCategories(derived);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
     }
@@ -1098,9 +1038,6 @@ export default function App() {
   }) => {
     const res = await apiClient.importScriptText(params);
     setScripts(res.scripts);
-    const derived = deriveCategoriesFromScripts(res.scripts, categories);
-    setCategories(derived);
-    void apiClient.saveCategories(derived);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
     }
@@ -1113,13 +1050,14 @@ export default function App() {
       matchingMode?: 'dialogue_flexible' | 'visual_only';
       dialogueMatchThreshold?: number;
     },
-  ) => {
+  ): Promise<VideoScriptProject> => {
     const updated = await apiClient.autoMatchScript(scriptId, {
       matchingMode: overrides?.matchingMode ?? settings?.matchingMode ?? 'dialogue_flexible',
       dialogueMatchThreshold:
         overrides?.dialogueMatchThreshold ?? settings?.dialogueMatchThreshold ?? 0.7,
     });
     setScripts((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    return updated;
   };
 
   const handleAutoMatchAllScripts = async (overrides?: {
@@ -1174,7 +1112,8 @@ export default function App() {
   const manualReviewScenesCount = useMemo(
     () =>
       scripts.reduce(
-        (sum, sc) => sum + sc.scenes.filter((r) => Boolean(r.needsManualReview)).length,
+        (sum, sc) =>
+          sum + sc.scenes.filter((r) => Boolean(r.needsManualReview && !r.manualApproved)).length,
         0,
       ),
     [scripts],
@@ -1463,10 +1402,18 @@ export default function App() {
               }}
               onAutoMatchInLibrary={async (target, scriptId) => {
                 if (target === 'all' && scripts.length > 1) {
-                  await handleAutoMatchAllScripts();
-                } else if (scriptId) {
-                  await handleAutoMatchScript(scriptId);
+                  const res = await apiClient.autoMatchAllScripts(undefined, {
+                    matchingMode: settings?.matchingMode ?? 'dialogue_flexible',
+                    dialogueMatchThreshold: settings?.dialogueMatchThreshold ?? 0.7,
+                  });
+                  setScripts(res.scripts);
+                  return res.scripts;
                 }
+                if (scriptId) {
+                  const updated = await handleAutoMatchScript(scriptId);
+                  return scripts.map((s) => (s.id === updated.id ? updated : s));
+                }
+                return scripts;
               }}
               onOpenScriptsStep={() => setActiveNav('scripts')}
               onOpenReviewStep={() => {
@@ -1486,6 +1433,7 @@ export default function App() {
                 void refreshActivityOnly();
                 return res.updatedCount;
               }}
+              onNavigateToCategories={() => setActiveNav('categories')}
             />
           ) : activeNav === 'analysis' ? (
             <VideoDetailView
@@ -1536,11 +1484,6 @@ export default function App() {
               }}
               onUpdateMatchingSettings={handleUpdateMatchingSettings}
               onRematchAllScripts={handleAutoMatchAllScripts}
-              onDeriveCategories={() => {
-                const derived = deriveCategoriesFromScripts(scripts, categories);
-                setCategories(derived);
-                void apiClient.saveCategories(derived);
-              }}
             />
           ) : activeNav === 'categories' ? (
             <CategoriesView
@@ -1568,10 +1511,10 @@ export default function App() {
                 setLibraryCategoryPreset(catName);
                 setActiveNav('library');
               }}
-              onDeriveCategories={() => {
-                const derived = deriveCategoriesFromScripts(scripts, categories);
-                setCategories(derived);
-                void apiClient.saveCategories(derived);
+              onNavigateToLibrary={() => {
+                setLibraryScriptScope('all');
+                setLibraryScopeTarget(scripts.length > 1 ? 'all' : 'single');
+                setActiveNav('library');
               }}
             />
           ) : activeNav === 'review' ? (

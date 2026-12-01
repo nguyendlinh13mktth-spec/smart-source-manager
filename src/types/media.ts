@@ -212,6 +212,7 @@ export interface ScriptSceneRow {
   }>;
   editorNote?: string;
   confirmedForEdit?: boolean;
+  manualApproved?: boolean;
 }
 
 export interface GoogleSheetTabInfo {
