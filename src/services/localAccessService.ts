@@ -146,33 +146,61 @@ async function collectVideoFilesFromHandle(
   out: File[],
   maxFiles = 2000,
 ): Promise<void> {
-  if (out.length >= maxFiles) return;
   const iterable = dirHandle as DirectoryHandleWithPermission;
   if (typeof iterable.entries !== 'function') return;
 
+  const fileHandlesToFetch: Array<{ handle: FileSystemFileHandle; relPath: string }> = [];
+  const subDirs: Array<{ handle: FileSystemDirectoryHandle; subPrefix: string }> = [];
+
   for await (const [entryName, handle] of iterable.entries()) {
-    if (out.length >= maxFiles) break;
     if (handle.kind === 'directory') {
-      await collectVideoFilesFromHandle(
-        handle as FileSystemDirectoryHandle,
-        `${prefix}/${entryName}`,
-        out,
-        maxFiles,
-      );
+      subDirs.push({
+        handle: handle as FileSystemDirectoryHandle,
+        subPrefix: `${prefix}/${entryName}`,
+      });
     } else if (handle.kind === 'file') {
       if (!VIDEO_EXT_RE.test(entryName)) continue;
-      const fileHandle = handle as FileSystemFileHandle;
-      const file = await fileHandle.getFile();
-      const relPath = `${prefix}/${entryName}`;
-      try {
-        Object.defineProperty(file, 'webkitRelativePath', {
-          value: relPath,
-          configurable: true,
-        });
-      } catch {
-        // ignore readonly property
+      fileHandlesToFetch.push({
+        handle: handle as FileSystemFileHandle,
+        relPath: `${prefix}/${entryName}`,
+      });
+    }
+  }
+
+  if (subDirs.length > 0 && out.length + fileHandlesToFetch.length < maxFiles) {
+    await Promise.all(
+      subDirs.map(async (sub) => {
+        if (out.length + fileHandlesToFetch.length >= maxFiles) return;
+        await collectVideoFilesFromHandle(sub.handle, sub.subPrefix, out, maxFiles);
+      }),
+    );
+  }
+
+  const batchSize = 24;
+  for (let i = 0; i < fileHandlesToFetch.length && out.length < maxFiles; i += batchSize) {
+    const chunk = fileHandlesToFetch.slice(i, i + batchSize);
+    const fetchedFiles = await Promise.all(
+      chunk.map(async ({ handle, relPath }) => {
+        try {
+          const file = await handle.getFile();
+          try {
+            Object.defineProperty(file, 'webkitRelativePath', {
+              value: relPath,
+              configurable: true,
+            });
+          } catch {
+            // ignore readonly property
+          }
+          return file;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const f of fetchedFiles) {
+      if (f && out.length < maxFiles) {
+        out.push(f);
       }
-      out.push(file);
     }
   }
 }

@@ -173,7 +173,7 @@ export async function extractFramesFromVideoUrl(params: {
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         reject(new Error('Hết thời gian tải luồng video để lấy khung hình.'));
-      }, 15000);
+      }, 45000);
       const onReady = () => {
         window.clearTimeout(timer);
         resolve();

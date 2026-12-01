@@ -114,8 +114,8 @@ export function createInitialCategories(): CategoryNode[] {
 export function createDefaultSettings(): EngineSettings {
   return {
     defaultSampleIntervalSec: 5,
-    maxFramesPerVideo: 14,
-    batchConcurrency: 6,
+    maxFramesPerVideo: 10,
+    batchConcurrency: 12,
     fastBatchMode: true,
     customClassificationInstructions:
       'Tập trung nhận diện rõ từng loại trang phục, cận cảnh chất liệu vải, chuyển động người mẫu, lời thoại nhân vật và mục đích sử dụng khi dựng video.',

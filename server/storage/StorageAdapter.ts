@@ -129,9 +129,15 @@ export class JsonFileStorageAdapter implements StorageAdapter {
         } else {
           const raw = await fs.promises.readFile(entry.dbFilePath, 'utf-8');
           const parsed = JSON.parse(raw) as DatabaseState;
+          const defaultSet = createDefaultSettings();
+          const loadedSet = parsed.settings ?? {};
           parsed.settings = {
-            ...createDefaultSettings(),
-            ...parsed.settings,
+            ...defaultSet,
+            ...loadedSet,
+            batchConcurrency: Math.max(
+              loadedSet.batchConcurrency && loadedSet.batchConcurrency > 12 ? loadedSet.batchConcurrency : 0,
+              defaultSet.batchConcurrency,
+            ),
           };
           parsed.videos = Array.isArray(parsed.videos) ? parsed.videos : [];
           parsed.scripts = Array.isArray(parsed.scripts) ? parsed.scripts : [];

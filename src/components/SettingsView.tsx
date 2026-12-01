@@ -246,17 +246,17 @@ export function SettingsView({
 
             <div className="sm:col-span-2">
               <label className="mb-1.5 block text-slate-400">
-                Số luồng xử lý song song khi chạy Lô (1–12 luồng)
+                Số luồng xử lý song song khi chạy Lô (1–16 luồng tối ưu ổn định cho 300+ source)
               </label>
               <input
                 type="number"
                 min={1}
-                max={12}
-                value={form.batchConcurrency ?? 6}
+                max={16}
+                value={form.batchConcurrency ?? 12}
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    batchConcurrency: Math.max(1, Math.min(12, Number(e.target.value) || 6)),
+                    batchConcurrency: Math.max(1, Math.min(16, Number(e.target.value) || 12)),
                   })
                 }
                 className="lux-input w-full rounded-xl px-3.5 py-2.5 text-slate-100 tabular-nums"

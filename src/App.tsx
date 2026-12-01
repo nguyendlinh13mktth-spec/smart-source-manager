@@ -95,6 +95,63 @@ const NAV_GROUPS: Array<{
 
 const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
+function deriveCategoriesFromScripts(
+  importedScripts: VideoScriptProject[],
+  currentCategories: CategoryNode[],
+): CategoryNode[] {
+  if (importedScripts.length === 0) return currentCategories;
+
+  const topicMap = new Map<string, string>();
+  importedScripts.forEach((script) => {
+    const title = script.title.trim();
+    if (title && !topicMap.has(title)) {
+      topicMap.set(
+        title,
+        script.spreadsheetTitle
+          ? `Chủ đề từ bảng "${script.spreadsheetTitle}"`
+          : `Chiến dịch kịch bản: ${title}`,
+      );
+    }
+    script.scenes.forEach((scene) => {
+      const loc = scene.location?.trim();
+      if (loc && loc !== 'Chưa rõ bối cảnh' && !topicMap.has(loc)) {
+        topicMap.set(loc, `Bối cảnh quay: ${loc}`);
+      }
+    });
+  });
+
+  if (topicMap.size === 0) return currentCategories;
+
+  const now = new Date().toISOString();
+  const newNodes: CategoryNode[] = [];
+  let counter = 1;
+
+  for (const [name, desc] of topicMap.entries()) {
+    if (newNodes.length >= 8) break;
+    const id = `cat_script_${Date.now()}_${counter++}`;
+    newNodes.push({
+      id,
+      name,
+      description: desc,
+      parentId: null,
+      createdAt: now,
+    });
+  }
+
+  const promoNode = currentCategories.find((c) => /promotion|khuyen mai/i.test(c.name));
+  const combined = [
+    ...(promoNode ? [promoNode] : []),
+    ...newNodes,
+    ...currentCategories.filter(
+      (c) =>
+        c.id !== promoNode?.id &&
+        !newNodes.some((n) => n.name.toLowerCase() === c.name.toLowerCase()),
+    ),
+  ];
+
+  return combined;
+}
+
 export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [returnNav, setReturnNav] = useState<Exclude<NavSection, 'analysis'>>('library');
@@ -144,7 +201,7 @@ export default function App() {
   const decoderWaitersRef = useRef<Array<() => void>>([]);
 
   const acquireDecoderSlot = async () => {
-    while (activeDecodersRef.current >= 3) {
+    while (activeDecodersRef.current >= 12) {
       await new Promise<void>((resolve) => {
         decoderWaitersRef.current.push(resolve);
       });
@@ -202,7 +259,13 @@ export default function App() {
       setActivity(data.activity);
       setScripts(data.scripts ?? []);
       setSelectedScriptId((prev) => prev ?? data.scripts?.[0]?.id ?? null);
-      setSettings(data.settings);
+      setSettings({
+        ...data.settings,
+        batchConcurrency: Math.max(
+          data.settings?.batchConcurrency && data.settings.batchConcurrency > 16 ? data.settings.batchConcurrency : 0,
+          12,
+        ),
+      });
       setCapabilities(data.capabilities);
       setSelectedVideoId((prev) => prev ?? data.videos[0]?.id ?? null);
       hasHydratedRef.current = true;
@@ -604,13 +667,13 @@ export default function App() {
         localFile: cachedFile,
         durationSec: target.metadata.durationSec,
         intervalSec: useFastBatch
-          ? Math.max(settings.defaultSampleIntervalSec, 6)
+          ? Math.max(settings.defaultSampleIntervalSec, 8)
           : settings.defaultSampleIntervalSec,
         maxFrames: useFastBatch
-          ? Math.min(settings.maxFramesPerVideo, 6)
+          ? Math.min(settings.maxFramesPerVideo, 4)
           : settings.maxFramesPerVideo,
-        maxWidth: useFastBatch ? 360 : 512,
-        quality: useFastBatch ? 0.62 : 0.72,
+        maxWidth: useFastBatch ? 320 : 512,
+        quality: useFastBatch ? 0.55 : 0.72,
       });
     } finally {
       releaseDecoderSlot();
@@ -680,8 +743,8 @@ export default function App() {
       return;
     }
 
-    // Chạy lô nhiều video: Pipeline song song đến 12 luồng API + giải mã tách khung giới hạn 3 slot
-    const concurrency = Math.max(1, Math.min(12, settings.batchConcurrency || 6));
+    // Chạy lô nhiều video: Pipeline song song đến 16 luồng API + giải mã tách khung giới hạn 12 slot
+    const concurrency = Math.max(1, Math.min(16, settings.batchConcurrency || 12));
     batchCancelRef.current = false;
     setIsBatchRunning(true);
 
@@ -706,6 +769,7 @@ export default function App() {
         const myIndex = cursor;
         cursor += 1;
         if (myIndex >= initialJobs.length) break;
+        await new Promise((r) => setTimeout(r, 35));
 
         const job = initialJobs[myIndex];
         const target = videos.find((v) => v.id === job.videoId);
@@ -811,8 +875,8 @@ export default function App() {
     // Chế độ lô thích ứng: chia nhịp đều đặn, gộp hoàn tất nhịp trước + chạy nhịp sau trong 1 lần cập nhật state để khung hình mượt tuyệt đối
     const isLargeScale = selected.length > 30;
     const waveSize = isLargeScale
-      ? Math.max(40, Math.ceil(selected.length / 12))
-      : Math.max(4, Math.min(12, settings?.batchConcurrency ?? 6));
+      ? Math.max(30, Math.ceil(selected.length / 16))
+      : Math.max(4, Math.min(16, settings?.batchConcurrency ?? 12));
 
     const runWavePipeline = async () => {
       const total = selected.length;
@@ -1014,6 +1078,9 @@ export default function App() {
   ) => {
     const res = await apiClient.importScriptLinks(urls, false, tabSelections);
     setScripts(res.scripts);
+    const derived = deriveCategoriesFromScripts(res.scripts, categories);
+    setCategories(derived);
+    void apiClient.saveCategories(derived);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
     }
@@ -1031,6 +1098,9 @@ export default function App() {
   }) => {
     const res = await apiClient.importScriptText(params);
     setScripts(res.scripts);
+    const derived = deriveCategoriesFromScripts(res.scripts, categories);
+    setCategories(derived);
+    void apiClient.saveCategories(derived);
     if (res.importedIds[0]) {
       setSelectedScriptId(res.importedIds[0]);
     }
@@ -1466,6 +1536,11 @@ export default function App() {
               }}
               onUpdateMatchingSettings={handleUpdateMatchingSettings}
               onRematchAllScripts={handleAutoMatchAllScripts}
+              onDeriveCategories={() => {
+                const derived = deriveCategoriesFromScripts(scripts, categories);
+                setCategories(derived);
+                void apiClient.saveCategories(derived);
+              }}
             />
           ) : activeNav === 'categories' ? (
             <CategoriesView
@@ -1492,6 +1567,11 @@ export default function App() {
               onFilterLibraryByCategory={(catName) => {
                 setLibraryCategoryPreset(catName);
                 setActiveNav('library');
+              }}
+              onDeriveCategories={() => {
+                const derived = deriveCategoriesFromScripts(scripts, categories);
+                setCategories(derived);
+                void apiClient.saveCategories(derived);
               }}
             />
           ) : activeNav === 'review' ? (
@@ -1578,10 +1658,10 @@ export default function App() {
           categories={categories}
           concurrency={
             analyzingVideoIds.length > 0
-              ? Math.max(1, Math.min(12, settings?.batchConcurrency ?? 6))
+              ? Math.max(1, Math.min(16, settings?.batchConcurrency ?? 12))
               : batchJobs.length > 30
-                ? Math.max(40, Math.ceil(batchJobs.length / 12))
-                : Math.max(4, Math.min(12, settings?.batchConcurrency ?? 6))
+                ? Math.max(30, Math.ceil(batchJobs.length / 16))
+                : Math.max(4, Math.min(16, settings?.batchConcurrency ?? 12))
           }
           isRunning={isBatchRunning}
           onCancelBatch={() => {

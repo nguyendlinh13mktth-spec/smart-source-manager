@@ -30,6 +30,7 @@ interface CategoriesViewProps {
   onDiscoverCategories: () => Promise<void>;
   onRespondSuggestion: (id: string, status: 'accepted' | 'dismissed') => Promise<void>;
   onFilterLibraryByCategory: (categoryName: string) => void;
+  onDeriveCategories?: () => void;
 }
 
 export function CategoriesView({
@@ -44,6 +45,7 @@ export function CategoriesView({
   onDiscoverCategories,
   onRespondSuggestion,
   onFilterLibraryByCategory,
+  onDeriveCategories,
 }: CategoriesViewProps) {
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -444,6 +446,21 @@ export function CategoriesView({
                 <span>{isDiscovering ? 'Đang quét...' : 'Gợi ý bằng AI'}</span>
               </button>
             </div>
+
+            {onDeriveCategories && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeriveCategories();
+                    setFeedback('Đã tự động tạo danh mục bám sát theo nội dung kịch bản!');
+                  }}
+                  className="lux-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium whitespace-nowrap"
+                >
+                  <span>🤖 Gợi ý Thư mục từ Kịch bản</span>
+                </button>
+              </div>
+            )}
 
             {pendingSuggestions.length === 0 ? (
               <p className="py-4 text-xs text-slate-400">

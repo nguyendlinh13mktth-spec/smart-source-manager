@@ -78,6 +78,7 @@ interface ScriptPlannerViewProps {
     matchingMode?: 'dialogue_flexible' | 'visual_only';
     dialogueMatchThreshold?: number;
   }) => Promise<number>;
+  onDeriveCategories?: () => void;
 }
 
 const SOURCE_TYPE_LABELS: Record<VideoScriptProject['sourceType'], string> = {
@@ -104,6 +105,7 @@ export function ScriptPlannerView({
   onOpenBatchFolderOrganizer,
   onUpdateMatchingSettings,
   onRematchAllScripts,
+  onDeriveCategories,
 }: ScriptPlannerViewProps) {
   const csvFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1050,6 +1052,20 @@ export function ScriptPlannerView({
                       aria-hidden="true"
                     />
                     <span>{isRematching ? 'Đang khớp lại...' : 'Khớp lại theo Thoại'}</span>
+                  </button>
+                )}
+
+                {onDeriveCategories && scripts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeriveCategories();
+                      setLocalNotice('Đã tạo và gợi ý các thư mục mới bám sát theo nội dung kịch bản!');
+                    }}
+                    className="lux-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-emerald-300 whitespace-nowrap"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Gợi ý Thư mục từ Kịch bản</span>
                   </button>
                 )}
               </div>
