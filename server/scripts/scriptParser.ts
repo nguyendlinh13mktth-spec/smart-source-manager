@@ -17,7 +17,8 @@ function normalizeHeader(cell: string): string {
 
 export function isPromotionTabName(name: string): boolean {
   const norm = normalizeHeader(name);
-  return /promotion|\bpromo\b|promo[_-]/.test(norm);
+  // Bắt cả tên tiếng Anh (Promotion, Promo_T12) lẫn tiếng Việt (Khuyến mãi, KM Tết)
+  return /promotion|\bpromos?\b|promo[_\-\d]|khuyen ?mai|\bkm\b/.test(norm);
 }
 
 function decodeJsStringLiteral(raw: string): string {

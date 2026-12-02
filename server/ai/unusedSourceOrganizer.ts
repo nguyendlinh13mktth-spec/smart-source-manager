@@ -1,4 +1,5 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import { getGeminiClient, isGeminiConfigured, withGeminiRetry } from './geminiClient.ts';
 import type {
   CategoryNode,
   UnusedFolderBucket,
@@ -7,7 +8,6 @@ import type {
   VideoScriptProject,
 } from '../../src/types/media.ts';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
 
 function classifyUnusedVideoRule(video: VideoAsset): {
   folderName: string;
@@ -291,18 +291,12 @@ export async function organizeUnusedSourcesWithAI(params: {
     ? buildMatchedScriptBuckets(scripts, videos, includeScaleArchive)
     : [];
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim() === '' || apiKey === 'MY_GEMINI_API_KEY' || unused.length === 0) {
+  if (!isGeminiConfigured() || unused.length === 0) {
     return fallbackPlan;
   }
 
   try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: { 'User-Agent': 'aistudio-build' },
-      },
-    });
+    const ai = getGeminiClient();
 
     // Sample evenly across large unused pools (e.g. ~970 videos) so Gemini sees all categories
     const sampleStep = Math.max(1, Math.floor(unused.length / 60));
@@ -345,8 +339,8 @@ export async function organizeUnusedSourcesWithAI(params: {
       '3. Nêu rõ reason (vì sao chia vào thư mục này) và reusableFor (sau này dùng dựng loại clip nào).',
     ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await withGeminiRetry('organizeUnused', (model) => ai.models.generateContent({
+      model,
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
@@ -374,7 +368,7 @@ export async function organizeUnusedSourcesWithAI(params: {
           required: ['buckets'],
         },
       },
-    });
+    }), { maxAttempts: 3 });
 
     const parsed = JSON.parse(response.text || '{}') as {
       buckets?: Array<{

@@ -39,7 +39,12 @@ import {
   createDefaultSettings,
   createInitialCategories,
 } from './server/data/seedData.ts';
-import { BrowserDemoVideoAdapter } from './server/video/VideoProcessingAdapter.ts';
+import {
+  BrowserDemoVideoAdapter,
+  createVideoProcessingAdapter,
+  type VideoProcessingAdapter,
+} from './server/video/VideoProcessingAdapter.ts';
+import { GeminiRequestError } from './server/ai/geminiClient.ts';
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -69,7 +74,47 @@ function getFontManifestPath(workspaceId: string): string {
 }
 
 const storageAdapter = new JsonFileStorageAdapter(DATA_DIR);
-const videoAdapter = new BrowserDemoVideoAdapter();
+let videoAdapter: VideoProcessingAdapter = new BrowserDemoVideoAdapter();
+
+/** Đường dẫn tệp thật trên ổ đĩa máy chủ (quét ổ đĩa hoặc đã tải lên), null nếu chỉ tồn tại trong trình duyệt. */
+function resolveServerVideoPath(video: VideoAsset): string | null {
+  let fullPath: string | null = null;
+  if (video.accessMode === 'local-disk-path' && video.localDiskPath) {
+    fullPath = video.localDiskPath;
+  } else if (video.videoUrl) {
+    try {
+      const parsedUrl = new URL(video.videoUrl, 'http://localhost');
+      const storedFile = parsedUrl.searchParams.get('file');
+      if (storedFile) {
+        const candidate = path.resolve(UPLOADS_DIR, path.basename(storedFile));
+        if (candidate.startsWith(UPLOADS_DIR + path.sep)) {
+          fullPath = candidate;
+        }
+      }
+    } catch {
+      fullPath = null;
+    }
+  }
+  return fullPath && fs.existsSync(fullPath) ? fullPath : null;
+}
+
+function httpStatusForError(error: unknown, fallback = 502): number {
+  return error instanceof GeminiRequestError ? error.status : fallback;
+}
+
+interface ServerExtractOptions {
+  intervalSec?: number;
+  maxFrames?: number;
+  maxWidth?: number;
+  quality?: number;
+  includeAudio?: boolean;
+  audioMaxSec?: number;
+}
+
+function clampNum(v: unknown, min: number, max: number, def: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
+}
 
 const uploadStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -156,6 +201,7 @@ function writeFontManifest(manifest: StoredFontManifest, workspaceId = 'default'
 
 async function startServer() {
   await storageAdapter.init('default');
+  videoAdapter = await createVideoProcessingAdapter();
 
   const app = express();
   app.use(express.json({ limit: '50mb' }));
@@ -580,6 +626,31 @@ async function startServer() {
         });
       }
 
+      // Có ffprobe: đọc metadata thật (thời lượng, kích thước, fps) + ảnh thumbnail song song có giới hạn
+      const probedMeta = new Map<
+        string,
+        { width: number; height: number; fps: number | null; durationSec: number; thumbnailUrl?: string }
+      >();
+      if (videoAdapter.supportsServerExtraction) {
+        await Promise.all(
+          foundFiles.map(async (f) => {
+            try {
+              const meta = await videoAdapter.probeMetadata(f.fullPath);
+              const thumbnailUrl = await videoAdapter.extractThumbnailDataUrl(f.fullPath, meta.durationSec);
+              probedMeta.set(f.fullPath, {
+                width: meta.width,
+                height: meta.height,
+                fps: meta.fps,
+                durationSec: meta.durationSec,
+                thumbnailUrl,
+              });
+            } catch {
+              // Tệp lỗi: vẫn lập chỉ mục, metadata sẽ được đọc lại khi phân tích
+            }
+          }),
+        );
+      }
+
       const state = await storageAdapter.readState(wsId);
       const added: VideoAsset[] = [];
 
@@ -592,6 +663,7 @@ async function startServer() {
           continue;
         }
         const id = `vid_local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const meta = probedMeta.get(f.fullPath);
         const created: VideoAsset = {
           id,
           filename: path.basename(f.fullPath),
@@ -601,13 +673,14 @@ async function startServer() {
           origin: 'uploaded',
           uploadedAt: new Date().toISOString(),
           videoUrl: `/api/videos/${id}/stream?ws=${encodeURIComponent(wsId)}`,
+          thumbnailUrl: meta?.thumbnailUrl,
           metadata: {
-            width: 0,
-            height: 0,
-            fps: null,
-            fpsSource: 'unknown',
+            width: meta?.width ?? 0,
+            height: meta?.height ?? 0,
+            fps: meta?.fps ?? null,
+            fpsSource: meta?.fps ? 'ffprobe' : 'unknown',
             sizeBytes: f.size,
-            durationSec: 1,
+            durationSec: meta?.durationSec ?? 1,
             mimeType: MIME_MAP[f.ext] || 'video/mp4',
           },
           reviewStatus: 'pending_analysis',
@@ -715,21 +788,8 @@ async function startServer() {
         return res.status(404).json({ error: 'Uploaded video stream not found.' });
       }
 
-      let fullPath: string | null = null;
-      if (video.accessMode === 'local-disk-path' && video.localDiskPath) {
-        fullPath = video.localDiskPath;
-      } else if (video.videoUrl) {
-        const parsedUrl = new URL(video.videoUrl, 'http://localhost');
-        const storedFile = parsedUrl.searchParams.get('file');
-        if (storedFile) {
-          const candidate = path.resolve(UPLOADS_DIR, path.basename(storedFile));
-          if (candidate.startsWith(UPLOADS_DIR + path.sep)) {
-            fullPath = candidate;
-          }
-        }
-      }
-
-      if (!fullPath || !fs.existsSync(fullPath)) {
+      const fullPath = resolveServerVideoPath(video);
+      if (!fullPath) {
         return res.status(404).json({ error: 'Media file does not exist on disk.' });
       }
 
@@ -775,16 +835,46 @@ async function startServer() {
         return res.status(404).json({ error: 'Video asset not found in persisted library.' });
       }
 
-      const { frames, customInstructions, audioClip } = req.body as {
+      const body = req.body as {
         frames?: SampledFramePayload[];
         customInstructions?: string;
         audioClip?: SampledAudioPayload;
+        serverExtract?: ServerExtractOptions;
       };
+      const { customInstructions } = body;
+      let frames = Array.isArray(body.frames) ? body.frames : [];
+      let audioClip = body.audioClip;
 
-      if (!frames || !Array.isArray(frames) || frames.length === 0) {
+      // Ưu tiên ffmpeg phía máy chủ khi client yêu cầu và tệp nằm trên ổ đĩa server
+      if (frames.length === 0 && body.serverExtract) {
+        const filePath = resolveServerVideoPath(video);
+        if (!videoAdapter.supportsServerExtraction || !filePath) {
+          return res.status(409).json({
+            error:
+              'Máy chủ không thể tự tách khung hình cho video này (chưa có ffmpeg hoặc tệp chỉ nằm trong trình duyệt). Hãy để trình duyệt tách khung hình.',
+            code: 'SERVER_EXTRACT_UNAVAILABLE',
+          });
+        }
+        const opts = body.serverExtract;
+        const [extractedFrames, extractedAudio] = await Promise.all([
+          videoAdapter.extractFrames(filePath, {
+            intervalSec: clampNum(opts.intervalSec, 1, 120, state.settings.defaultSampleIntervalSec || 5),
+            maxFrames: clampNum(opts.maxFrames, 2, 24, state.settings.maxFramesPerVideo || 8),
+            maxWidth: clampNum(opts.maxWidth, 160, 1280, 512),
+            quality: clampNum(opts.quality, 0.3, 0.95, 0.72),
+          }),
+          opts.includeAudio
+            ? videoAdapter.extractAudioSample(filePath, clampNum(opts.audioMaxSec, 5, 300, 90))
+            : Promise.resolve(undefined),
+        ]);
+        frames = extractedFrames;
+        audioClip = extractedAudio;
+      }
+
+      if (frames.length === 0) {
         return res.status(400).json({
           error:
-            'No representative video frames were provided. Uploaded videos require browser frame extraction before Gemini analysis.',
+            'Chưa có khung hình đại diện nào để gửi Gemini. Video tải lên/liên kết cần được tách khung hình (trình duyệt hoặc ffmpeg) trước khi phân tích.',
         });
       }
 
@@ -835,7 +925,7 @@ async function startServer() {
           wsId,
         );
       }
-      return res.status(502).json({ error: message });
+      return res.status(httpStatusForError(error)).json({ error: message });
     }
   });
 
@@ -852,12 +942,33 @@ async function startServer() {
         return res.status(404).json({ error: 'Segment not found.' });
       }
 
-      const { frames, customInstructions } = req.body as {
+      const segBody = req.body as {
         frames?: SampledFramePayload[];
         customInstructions?: string;
+        serverExtract?: ServerExtractOptions;
       };
+      const { customInstructions } = segBody;
+      let frames = Array.isArray(segBody.frames) ? segBody.frames : [];
+      const targetSegment = video.segments[segmentIdx];
+      if (frames.length === 0 && segBody.serverExtract) {
+        const filePath = resolveServerVideoPath(video);
+        if (!videoAdapter.supportsServerExtraction || !filePath) {
+          return res.status(409).json({
+            error: 'Máy chủ không thể tự tách khung hình cho phân cảnh này.',
+            code: 'SERVER_EXTRACT_UNAVAILABLE',
+          });
+        }
+        frames = await videoAdapter.extractFrames(filePath, {
+          intervalSec: clampNum(segBody.serverExtract.intervalSec, 1, 30, 2),
+          maxFrames: clampNum(segBody.serverExtract.maxFrames, 2, 12, 6),
+          maxWidth: clampNum(segBody.serverExtract.maxWidth, 160, 1280, 512),
+          quality: clampNum(segBody.serverExtract.quality, 0.3, 0.95, 0.72),
+          rangeStartSec: targetSegment.startTimeSec,
+          rangeEndSec: targetSegment.endTimeSec,
+        });
+      }
 
-      if (!frames || !Array.isArray(frames) || frames.length === 0) {
+      if (frames.length === 0) {
         return res.status(400).json({
           error: 'No sampled frames provided for this segment time range.',
         });
@@ -895,7 +1006,7 @@ async function startServer() {
 
       return res.json({ video: updatedVideo, segment: updatedSegment });
     } catch (error) {
-      return res.status(502).json({
+      return res.status(httpStatusForError(error)).json({
         error: error instanceof Error ? error.message : 'Segment re-analysis failed.',
       });
     }
@@ -1165,7 +1276,7 @@ async function startServer() {
 
       return res.json({ suggestions: state.suggestions, addedCount: uniqueNew.length });
     } catch (error) {
-      return res.status(502).json({
+      return res.status(httpStatusForError(error)).json({
         error:
           error instanceof Error ? error.message : 'Failed to discover categories with Gemini.',
       });
