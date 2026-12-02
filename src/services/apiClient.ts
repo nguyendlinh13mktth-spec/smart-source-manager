@@ -30,12 +30,35 @@ function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Res
   });
 }
 
+/** Lỗi API kèm mã HTTP & mã lỗi để client quyết định retry / fallback. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function handleJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const body = data as { error?: string; code?: string };
+    throw new ApiError(body.error || `Request failed (${res.status})`, res.status, body.code);
   }
   return data as T;
+}
+
+export interface ServerExtractRequest {
+  intervalSec: number;
+  maxFrames: number;
+  maxWidth: number;
+  quality: number;
+  includeAudio?: boolean;
+  audioMaxSec?: number;
 }
 
 export interface LocalAccessCheckResult {
@@ -149,11 +172,12 @@ export const apiClient = {
     frames: SampledFramePayload[],
     customInstructions?: string,
     audioClip?: SampledAudioPayload,
+    serverExtract?: ServerExtractRequest,
   ): Promise<VideoAsset> {
     const res = await apiFetch(`/api/videos/${encodeURIComponent(videoId)}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ frames, customInstructions, audioClip }),
+      body: JSON.stringify({ frames, customInstructions, audioClip, serverExtract }),
     });
     const data = await handleJson<{ video: VideoAsset }>(res);
     return data.video;
@@ -164,13 +188,14 @@ export const apiClient = {
     segmentId: string,
     frames: SampledFramePayload[],
     customInstructions?: string,
+    serverExtract?: ServerExtractRequest,
   ): Promise<{ video: VideoAsset; segment: SceneSegment }> {
     const res = await apiFetch(
       `/api/videos/${encodeURIComponent(videoId)}/segments/${encodeURIComponent(segmentId)}/analyze`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ frames, customInstructions }),
+        body: JSON.stringify({ frames, customInstructions, serverExtract }),
       },
     );
     return handleJson<{ video: VideoAsset; segment: SceneSegment }>(res);

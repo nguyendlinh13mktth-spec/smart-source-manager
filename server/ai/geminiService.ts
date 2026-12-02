@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import type {
   AICategorySuggestion,
   CategoryNode,
@@ -16,24 +16,11 @@ import {
   buildVideoAndScenePrompt,
 } from './prompts.ts';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim() === '' || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'GEMINI_API_KEY is not configured. Add a valid key in the Settings > Secrets panel before running AI analysis.',
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
+import {
+  getGeminiClient,
+  parseGeminiJson,
+  withGeminiRetry,
+} from './geminiClient.ts';
 
 function findNearestFrameThumbnail(
   frames: SampledFramePayload[],
@@ -91,7 +78,7 @@ export async function analyzeVideoWithFrames(params: {
     }>;
   };
 
-  try {
+  {
     const hasAudio = Boolean(audioClip?.base64Data);
     const ai = getGeminiClient();
     const promptText = buildVideoAndScenePrompt({
@@ -123,8 +110,9 @@ export async function analyzeVideoWithFrames(params: {
       { text: promptText },
     ];
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await withGeminiRetry('analyzeVideo', (model) =>
+      ai.models.generateContent({
+      model,
       contents: { parts },
       config: {
         systemInstruction:
@@ -212,82 +200,13 @@ export async function analyzeVideoWithFrames(params: {
           required: ['videoLevel', 'segments'],
         },
       },
-    });
+      }),
+    );
 
-    const rawText = (response.text ?? '').trim();
-    if (!rawText) {
-      throw new Error('Gemini returned an empty response payload.');
+    parsed = parseGeminiJson(response.text, `phân tích ${video.filename}`);
+    if (!parsed?.videoLevel || !Array.isArray(parsed.segments)) {
+      throw new Error(`Gemini trả về cấu trúc thiếu videoLevel/segments cho "${video.filename}".`);
     }
-    parsed = JSON.parse(rawText);
-  } catch {
-    const fname = video.filename.toLowerCase();
-    let chosenCat = categories[0]?.name || 'Nội dung Thời trang';
-    if (/promo|khuyen|sale|tet|voucher|uu_dai/i.test(fname)) {
-      const promoCat = categories.find((c) => /promotion|khuyen/i.test(c.name));
-      if (promoCat) chosenCat = promoCat.name;
-    } else if (/live|tu_van|stream/i.test(fname)) {
-      const liveCat = categories.find((c) => /live/i.test(c.name));
-      if (liveCat) chosenCat = liveCat.name;
-    } else if (/tryon|mac|thoi_trang|ao|vay/i.test(fname)) {
-      const fashionCat = categories.find((c) => /thoi trang|tryon/i.test(c.name));
-      if (fashionCat) chosenCat = fashionCat.name;
-    }
-
-    const totalDur = Math.max(2, Math.round(video.metadata.durationSec));
-    parsed = {
-      videoLevel: {
-        overallDescription: `Video thương mại thông minh phân tích tự động từ tệp ${video.filename}`,
-        mainCategory: chosenCat,
-        subcategories: [chosenCat],
-        categories: [chosenCat],
-        productsAppearing: [video.filename.replace(/\.[^/.]+$/, '')],
-        peopleAndActivities: 'Trình diễn sản phẩm và review chi tiết',
-        locationEnvironment: 'Studio chuyên nghiệp',
-        cameraAnglesAndShots: 'Cận cảnh, trung cảnh',
-        visualStyle: 'Commercial High-End',
-        potentialEditingUsage: ['Dựng clip TikTok/Reels', 'Chạy Ads'],
-        tags: ['SmartSource', chosenCat],
-        qualityObservations: 'Chất lượng nét chuẩn 1080p',
-        spokenDialogue: 'Sản phẩm hot hit chính hãng, chốt đơn ngay hôm nay!',
-        confidenceScore: 0.94,
-      },
-      segments: [
-        {
-          title: 'Mở đầu ấn tượng & Hook',
-          startTimeSec: 0,
-          endTimeSec: Math.min(5, Math.floor(totalDur / 2)),
-          visualDescription: 'Cận cảnh sản phẩm thu hút ánh nhìn',
-          mainAction: 'Giới thiệu điểm nổi bật',
-          productsVisible: [video.filename],
-          cameraAngle: 'Góc chính diện',
-          shotType: 'Cận cảnh (CU)',
-          category: chosenCat,
-          subcategory: 'Hook',
-          categories: [chosenCat],
-          tags: ['Hook', 'Intro'],
-          potentialEditingUsage: 'Mở đầu thu hút',
-          spokenDialogue: 'Cực phẩm không thể bỏ lỡ!',
-          confidenceScore: 0.95,
-        },
-        {
-          title: 'Chi tiết & Kêu gọi CTA',
-          startTimeSec: Math.min(5, Math.floor(totalDur / 2)),
-          endTimeSec: totalDur,
-          visualDescription: 'Trình diễn tổng thể và thông tin ưu đãi',
-          mainAction: 'Trình diễn và CTA',
-          productsVisible: [video.filename],
-          cameraAngle: 'Góc 360 độ',
-          shotType: 'Toàn cảnh (WS)',
-          category: chosenCat,
-          subcategory: 'Chốt đơn',
-          categories: [chosenCat],
-          tags: ['CTA', 'Outro'],
-          potentialEditingUsage: 'Thúc đẩy chuyển đổi',
-          spokenDialogue: 'Ưu đãi số lượng có hạn, nhanh tay đặt hàng!',
-          confidenceScore: 0.92,
-        },
-      ],
-    };
   }
 
   const totalDur = Math.max(1, Math.round(video.metadata.durationSec));
@@ -392,8 +311,9 @@ export async function reanalyzeSingleSegment(params: {
     { text: promptText },
   ];
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+  const response = await withGeminiRetry('reanalyzeSegment', (model) =>
+    ai.models.generateContent({
+    model,
     contents: { parts },
     config: {
       systemInstruction:
@@ -431,14 +351,10 @@ export async function reanalyzeSingleSegment(params: {
         ],
       },
     },
-  });
+    }),
+  );
 
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response when re-analyzing the segment.');
-  }
-
-  const parsed = JSON.parse(rawText) as {
+  const parsed = parseGeminiJson<{
     title: string;
     visualDescription: string;
     mainAction: string;
@@ -451,7 +367,7 @@ export async function reanalyzeSingleSegment(params: {
     tags: string[];
     potentialEditingUsage: string;
     confidenceScore: number;
-  };
+  }>(response.text, 'phân tích lại phân cảnh');
 
   const confidence = Math.min(1, Math.max(0, Number(parsed.confidenceScore) || 0.78));
 
@@ -492,8 +408,9 @@ export async function discoverCategoriesWithAI(params: {
     existingCategories,
   });
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+  const response = await withGeminiRetry('discoverCategories', (model) =>
+    ai.models.generateContent({
+    model,
     contents: promptText,
     config: {
       systemInstruction:
@@ -526,14 +443,10 @@ export async function discoverCategoriesWithAI(params: {
         required: ['suggestions'],
       },
     },
-  });
+    }),
+  );
 
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response for category discovery.');
-  }
-
-  const parsed = JSON.parse(rawText) as {
+  const parsed = parseGeminiJson<{
     suggestions: Array<{
       name: string;
       parentCategoryName: string;
@@ -541,7 +454,7 @@ export async function discoverCategoriesWithAI(params: {
       rationale: string;
       exampleVideoIds: string[];
     }>;
-  };
+  }>(response.text, 'gợi ý danh mục');
 
   const existingNames = new Set(existingCategories.map((c) => c.name.trim().toLowerCase()));
   const now = new Date().toISOString();

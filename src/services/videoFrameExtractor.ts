@@ -12,8 +12,71 @@ export interface BrowserVideoProbe {
   probeWarning?: string;
 }
 
-function seekVideo(video: HTMLVideoElement, timeSec: number): Promise<void> {
+/* ------------------------------------------------------------------ */
+/* Hàng đợi giải mã dùng chung cho toàn bộ tab                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Trình duyệt chỉ cho phép một số ít bộ giải mã video phần cứng chạy cùng lúc.
+ * Mở 12–16 thẻ <video> song song (như trước) làm các luồng bị "đói" decoder,
+ * đứng yên đến khi hết thời gian chờ -> lỗi "Hết thời gian tải luồng video".
+ * Mọi thao tác dùng <video> (đọc metadata, tách frame) đều phải đi qua hàng đợi này.
+ */
+class AsyncLimiter {
+  private active = 0;
+  private waiters: Array<() => void> = [];
+
+  constructor(private limit: number) {}
+
+  setLimit(limit: number) {
+    this.limit = Math.max(1, Math.floor(limit));
+    while (this.active < this.limit && this.waiters.length > 0) {
+      this.active += 1;
+      this.waiters.shift()?.();
+    }
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active < this.limit) {
+      this.active += 1;
+    } else {
+      // Slot được chuyển thẳng cho người chờ khi có ai đó nhả ra
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiters.shift();
+      if (next) {
+        next();
+      } else {
+        this.active = Math.max(0, this.active - 1);
+      }
+    }
+  }
+}
+
+function defaultVideoDecoderSlots(): number {
+  const cores =
+    typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+      ? navigator.hardwareConcurrency
+      : 4;
+  return Math.max(2, Math.min(4, Math.floor(cores / 2)));
+}
+
+const videoDecodeLimiter = new AsyncLimiter(defaultVideoDecoderSlots());
+// Giải mã audio cần đọc nguyên tệp vào RAM -> chỉ chạy 1 tệp mỗi lần
+const audioDecodeLimiter = new AsyncLimiter(1);
+
+export function getBrowserVideoDecoderSlots(): number {
+  return defaultVideoDecoderSlots();
+}
+
+const yieldToMainThread = () => new Promise<void>((r) => setTimeout(r, 0));
+
+function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 10000): Promise<void> {
   return new Promise((resolve, reject) => {
+    let timer = 0;
     const onSeeked = () => {
       cleanup();
       resolve();
@@ -23,40 +86,98 @@ function seekVideo(video: HTMLVideoElement, timeSec: number): Promise<void> {
       reject(new Error('Trình duyệt không thể giải mã khung hình tại thời điểm này.'));
     };
     const cleanup = () => {
+      window.clearTimeout(timer);
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('error', onError);
     };
+    timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error(`Seek tới ${timeSec.toFixed(1)}s quá ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('error', onError);
     video.currentTime = Math.max(0, timeSec);
   });
 }
 
-function captureCanvasFrame(
+function waitForVideoReady(
   video: HTMLVideoElement,
+  timeoutMs: number,
+  decodeErrorMessage: string,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (video.readyState >= 1) {
+      resolve();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('Hết thời gian tải luồng video để lấy khung hình.'));
+    }, timeoutMs);
+    const onReady = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error(decodeErrorMessage));
+    };
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      video.removeEventListener('loadedmetadata', onReady);
+      video.removeEventListener('error', onError);
+    };
+    video.addEventListener('loadedmetadata', onReady);
+    video.addEventListener('error', onError);
+  });
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      resolve(result.split(',')[1] ?? '');
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Không đọc được dữ liệu ảnh.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Vẽ khung hình hiện tại lên canvas dùng lại và mã hóa JPEG.
+ * Dùng canvas.toBlob (mã hóa bất đồng bộ, ngoài luồng chính) thay cho toDataURL đồng bộ
+ * để UI không giật khi chạy lô lớn.
+ */
+async function captureCanvasFrame(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
   maxWidth = 560,
   quality = 0.74,
-): { dataUrl: string; base64: string } {
+): Promise<string> {
   const vw = video.videoWidth || 640;
   const vh = video.videoHeight || 360;
   const scale = vw > maxWidth ? maxWidth / vw : 1;
-  const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(vw * scale));
   canvas.height = Math.max(1, Math.round(vh * scale));
-  try {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Không thể khởi tạo 2D canvas để trích xuất khung hình.');
-    }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', quality);
-    const base64 = dataUrl.split(',')[1] ?? '';
-    return { dataUrl, base64 };
-  } finally {
-    // Giải phóng bộ nhớ canvas ngay lập tức khi xử lý hàng loạt video
-    canvas.width = 0;
-    canvas.height = 0;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Không thể khởi tạo 2D canvas để trích xuất khung hình.');
   }
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', quality),
+  );
+  if (!blob) {
+    // Fallback hiếm gặp (canvas bị taint hoặc trình duyệt cũ)
+    return canvas.toDataURL('image/jpeg', quality).split(',')[1] ?? '';
+  }
+  return blobToBase64(blob);
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement) {
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 function releaseVideoElement(video: HTMLVideoElement) {
@@ -69,32 +190,25 @@ function releaseVideoElement(video: HTMLVideoElement) {
   }
 }
 
-export async function probeBrowserVideoFile(file: File): Promise<BrowserVideoProbe> {
+export function probeBrowserVideoFile(file: File): Promise<BrowserVideoProbe> {
+  return videoDecodeLimiter.run(() => probeBrowserVideoFileUnqueued(file));
+}
+
+async function probeBrowserVideoFileUnqueued(file: File): Promise<BrowserVideoProbe> {
   const objectUrl = URL.createObjectURL(file);
   const video = document.createElement('video');
+  const canvas = document.createElement('canvas');
   video.preload = 'metadata';
   video.muted = true;
   video.playsInline = true;
   video.src = objectUrl;
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        reject(new Error('Hết thời gian đọc metadata video trên trình duyệt.'));
-      }, 8000);
-      video.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-      video.onerror = () => {
-        window.clearTimeout(timer);
-        reject(
-          new Error(
-            `Trình giải mã HTML5 của trình duyệt không hỗ trợ xem trước "${file.name}". Bản Windows Local dùng FFmpeg sẽ xử lý được định dạng này.`,
-          ),
-        );
-      };
-    });
+    await waitForVideoReady(
+      video,
+      15000,
+      `Trình giải mã HTML5 của trình duyệt không hỗ trợ xem trước "${file.name}". Chạy server có cài FFmpeg để xử lý định dạng này.`,
+    );
 
     const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
     const width = video.videoWidth || 0;
@@ -103,8 +217,9 @@ export async function probeBrowserVideoFile(file: File): Promise<BrowserVideoPro
     let thumbnailDataUrl: string | undefined;
     try {
       const targetTime = Math.min(durationSec * 0.15, Math.max(0.2, durationSec - 0.2));
-      await seekVideo(video, targetTime);
-      thumbnailDataUrl = captureCanvasFrame(video, 560, 0.78).dataUrl;
+      await seekVideo(video, targetTime, 8000);
+      const base64 = await captureCanvasFrame(video, canvas, 560, 0.78);
+      if (base64) thumbnailDataUrl = `data:image/jpeg;base64,${base64}`;
     } catch {
       // Không nghiêm trọng: vẫn giữ metadata
     }
@@ -132,12 +247,13 @@ export async function probeBrowserVideoFile(file: File): Promise<BrowserVideoPro
           : 'Trình duyệt không giải mã được định dạng video này.',
     };
   } finally {
+    releaseCanvas(canvas);
     releaseVideoElement(video);
     URL.revokeObjectURL(objectUrl);
   }
 }
 
-export async function extractFramesFromVideoUrl(params: {
+export interface ExtractFramesParams {
   videoUrl: string;
   localFile?: File;
   durationSec: number;
@@ -147,7 +263,29 @@ export async function extractFramesFromVideoUrl(params: {
   quality?: number;
   rangeStartSec?: number;
   rangeEndSec?: number;
-}): Promise<SampledFramePayload[]> {
+}
+
+/**
+ * Tách khung hình đại diện trong trình duyệt. Tự xếp hàng qua videoDecodeLimiter
+ * nên có thể gọi từ nhiều worker song song mà không làm nghẽn decoder.
+ */
+export function extractFramesFromVideoUrl(params: ExtractFramesParams): Promise<SampledFramePayload[]> {
+  return videoDecodeLimiter.run(async () => {
+    try {
+      return await extractFramesOnce(params, 30000);
+    } catch (firstErr) {
+      // Thử lại 1 lần với thời gian chờ dài hơn (ổ mạng/HDD chậm, file nặng)
+      const msg = firstErr instanceof Error ? firstErr.message : '';
+      if (!/Hết thời gian|quá/.test(msg)) throw firstErr;
+      return extractFramesOnce(params, 60000);
+    }
+  });
+}
+
+async function extractFramesOnce(
+  params: ExtractFramesParams,
+  readyTimeoutMs: number,
+): Promise<SampledFramePayload[]> {
   const {
     videoUrl,
     localFile,
@@ -162,34 +300,20 @@ export async function extractFramesFromVideoUrl(params: {
 
   const objectUrl = localFile ? URL.createObjectURL(localFile) : null;
   const video = document.createElement('video');
-  video.crossOrigin = 'anonymous';
-  // Dùng preload='metadata' khi đọc từ URL để tránh tải toàn bộ file trước khi seek; file cục bộ đọc tức thì
-  video.preload = objectUrl ? 'auto' : 'metadata';
+  const canvas = document.createElement('canvas');
+  if (!objectUrl) video.crossOrigin = 'anonymous';
+  // 'metadata': chỉ đọc phần đầu file, các lần seek sau đọc đúng đoạn cần (không nạp cả file vào bộ đệm)
+  video.preload = 'metadata';
   video.muted = true;
   video.playsInline = true;
   video.src = objectUrl ?? videoUrl;
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        reject(new Error('Hết thời gian tải luồng video để lấy khung hình.'));
-      }, 45000);
-      const onReady = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-      // loadedmetadata đủ để seek ngay trên HTTP range stream, fallback loadeddata nếu cần
-      video.onloadedmetadata = onReady;
-      video.onloadeddata = onReady;
-      video.onerror = () => {
-        window.clearTimeout(timer);
-        reject(
-          new Error(
-            'Trình duyệt không giải mã được luồng video này (các định dạng như AVI hoặc MKV cần worker FFmpeg cục bộ).',
-          ),
-        );
-      };
-    });
+    await waitForVideoReady(
+      video,
+      readyTimeoutMs,
+      'Trình duyệt không giải mã được luồng video này (AVI/MKV/HEVC... cần server có cài FFmpeg).',
+    );
 
     const actualDuration =
       Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationSec;
@@ -208,21 +332,38 @@ export async function extractFramesFromVideoUrl(params: {
     }
 
     const frames: SampledFramePayload[] = [];
+    let lastError: unknown = null;
+    let consecutiveFailures = 0;
     for (const ts of timestamps) {
-      await seekVideo(video, ts);
-      const { base64 } = captureCanvasFrame(video, maxWidth, quality);
-      if (base64) {
-        frames.push({
-          timestampSec: ts,
-          timecode: formatTimecode(ts),
-          mimeType: 'image/jpeg',
-          base64Data: base64,
-        });
+      try {
+        await seekVideo(video, ts, 10000);
+        const base64 = await captureCanvasFrame(video, canvas, maxWidth, quality);
+        consecutiveFailures = 0;
+        if (base64) {
+          frames.push({
+            timestampSec: ts,
+            timecode: formatTimecode(ts),
+            mimeType: 'image/jpeg',
+            base64Data: base64,
+          });
+        }
+      } catch (err) {
+        // Bỏ qua khung lỗi thay vì hỏng cả video; dừng sớm nếu decoder kẹt liên tục
+        lastError = err;
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 3) break;
       }
+      await yieldToMainThread();
     }
 
+    if (frames.length === 0) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Không tách được khung hình nào từ video này.');
+    }
     return frames;
   } finally {
+    releaseCanvas(canvas);
     releaseVideoElement(video);
     if (objectUrl) {
       URL.revokeObjectURL(objectUrl);
@@ -275,20 +416,39 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function extractAudioSampleFromVideo(params: {
+/** Giới hạn kích thước tệp đọc vào RAM để tách audio trong trình duyệt. */
+const MAX_BROWSER_AUDIO_FILE_BYTES = 160 * 1024 * 1024;
+const AUDIO_TARGET_RATE = 8000;
+
+/**
+ * Tách mẫu thoại WAV mono 8kHz trong trình duyệt.
+ * - Chạy tuần tự qua audioDecodeLimiter (chỉ 1 tệp trong RAM mỗi lúc).
+ * - Giải mã bằng OfflineAudioContext 8kHz: bộ đệm PCM nhỏ hơn ~12 lần so với 48kHz stereo mặc định.
+ * - Tệp quá lớn được bỏ qua (khuyên dùng ffmpeg phía server cho file nặng).
+ */
+export function extractAudioSampleFromVideo(params: {
+  localFile?: File;
+  videoUrl?: string;
+  maxDurationSec?: number;
+}): Promise<import('../types/media').SampledAudioPayload | undefined> {
+  if (params.localFile && params.localFile.size > MAX_BROWSER_AUDIO_FILE_BYTES) {
+    return Promise.resolve(undefined);
+  }
+  return audioDecodeLimiter.run(() => extractAudioSampleUnqueued(params));
+}
+
+async function extractAudioSampleUnqueued(params: {
   localFile?: File;
   videoUrl?: string;
   maxDurationSec?: number;
 }): Promise<import('../types/media').SampledAudioPayload | undefined> {
   const { localFile, videoUrl, maxDurationSec = 90 } = params;
-  if (localFile && localFile.size > 120 * 1024 * 1024) {
-    return undefined;
-  }
 
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return undefined;
+  const OfflineCtx =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+      .webkitOfflineAudioContext;
+  if (!OfflineCtx) return undefined;
 
   let arrayBuffer: ArrayBuffer | null = null;
   try {
@@ -296,12 +456,15 @@ export async function extractAudioSampleFromVideo(params: {
       arrayBuffer = await localFile.arrayBuffer();
     } else if (videoUrl) {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 12000);
+      const timer = window.setTimeout(() => controller.abort(), 30000);
       try {
         const res = await fetch(videoUrl, { signal: controller.signal });
         if (!res.ok) return undefined;
         const lenHeader = Number(res.headers.get('content-length') || 0);
-        if (lenHeader > 120 * 1024 * 1024) return undefined;
+        if (lenHeader > MAX_BROWSER_AUDIO_FILE_BYTES) {
+          void res.body?.cancel().catch(() => {});
+          return undefined;
+        }
         arrayBuffer = await res.arrayBuffer();
       } finally {
         window.clearTimeout(timer);
@@ -313,29 +476,28 @@ export async function extractAudioSampleFromVideo(params: {
 
   if (!arrayBuffer || arrayBuffer.byteLength === 0) return undefined;
 
-  const ctx = new AudioCtx();
   try {
+    // OfflineAudioContext chỉ dùng để giải mã + resample về 8kHz, không phát âm thanh
+    const ctx = new OfflineCtx(1, AUDIO_TARGET_RATE, AUDIO_TARGET_RATE);
     const decoded = await ctx.decodeAudioData(arrayBuffer);
-    const targetRate = 8000;
+    arrayBuffer = null;
+
     const clippedSec = Math.min(decoded.duration, maxDurationSec);
     if (!Number.isFinite(clippedSec) || clippedSec < 0.3) return undefined;
 
-    const outputLength = Math.max(1, Math.floor(clippedSec * targetRate));
+    const outputLength = Math.max(1, Math.min(decoded.length, Math.floor(clippedSec * decoded.sampleRate)));
     const mono = new Float32Array(outputLength);
-    const ratio = decoded.sampleRate / targetRate;
     const channels = Math.max(1, decoded.numberOfChannels);
-    const channelData = Array.from({ length: channels }, (_, ch) => decoded.getChannelData(ch));
 
     let peak = 0;
-    for (let i = 0; i < outputLength; i += 1) {
-      const srcIdx = Math.min(decoded.length - 1, Math.floor(i * ratio));
-      let sum = 0;
-      for (let ch = 0; ch < channels; ch += 1) {
-        sum += channelData[ch][srcIdx] || 0;
+    for (let ch = 0; ch < channels; ch += 1) {
+      const data = decoded.getChannelData(ch);
+      for (let i = 0; i < outputLength; i += 1) {
+        mono[i] += (data[i] || 0) / channels;
       }
-      const val = sum / channels;
-      mono[i] = val;
-      const abs = Math.abs(val);
+    }
+    for (let i = 0; i < outputLength; i += 1) {
+      const abs = Math.abs(mono[i]);
       if (abs > peak) peak = abs;
     }
 
@@ -344,7 +506,7 @@ export async function extractAudioSampleFromVideo(params: {
       return undefined;
     }
 
-    const wavBytes = encodeMonoWav16Bit(mono, targetRate);
+    const wavBytes = encodeMonoWav16Bit(mono, decoded.sampleRate);
     return {
       mimeType: 'audio/wav',
       base64Data: uint8ToBase64(wavBytes),
@@ -352,9 +514,5 @@ export async function extractAudioSampleFromVideo(params: {
     };
   } catch {
     return undefined;
-  } finally {
-    void ctx.close().catch(() => {});
   }
 }
-
-

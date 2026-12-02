@@ -1,11 +1,11 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import { getGeminiClient, isGeminiConfigured, withGeminiRetry } from './geminiClient.ts';
 import type {
   ScriptSceneRow,
   VideoAsset,
   VideoScriptProject,
 } from '../../src/types/media.ts';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
 
 function normalizeText(text: string): string {
   return text
@@ -486,15 +486,9 @@ export async function matchScriptScenesToSources(params: {
     };
   };
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (apiKey && apiKey.trim() !== '' && apiKey !== 'MY_GEMINI_API_KEY' && catalogEntries.length > 0) {
+  if (isGeminiConfigured() && catalogEntries.length > 0) {
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: { 'User-Agent': 'aistudio-build' },
-        },
-      });
+      const ai = getGeminiClient();
 
       const modeInstructions =
         matchingMode === 'dialogue_flexible'
@@ -534,8 +528,8 @@ QUY TẮC BẮT BUỘC:
 3. Nếu không có source nào đạt ngưỡng ${thresholdPct}% (hoặc thoại/bối cảnh khác quá nhiều), đặt needsManualReview = true, để videoId rỗng "" (hoặc gợi ý gần nhất kèm confidence < ${effectiveThreshold.toFixed(2)}) và ghi rõ lý do lệch ở deviationNote.
 4. Viết reason và deviationNote bằng tiếng Việt ngắn gọn, tự nhiên.`;
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await withGeminiRetry('matchScript', (model) => ai.models.generateContent({
+        model,
         contents: prompt,
         config: {
           systemInstruction:
@@ -572,7 +566,7 @@ QUY TẮC BẮT BUỘC:
             required: ['matches'],
           },
         },
-      });
+      }), { maxAttempts: 3 });
 
       const raw = (response.text ?? '').trim();
       if (raw) {
@@ -645,8 +639,9 @@ QUY TẮC BẮT BUỘC:
           scenes: nextScenes,
         };
       }
-    } catch {
-      // Fallback sang thuật toán đối chiếu thoại & từ khóa cục bộ bên dưới
+    } catch (err) {
+      // Gemini lỗi -> dùng thuật toán đối chiếu thoại & từ khóa cục bộ (dữ liệu thật trong kho, không bịa)
+      console.warn('[matchScript] Gemini lỗi, chuyển sang đối chiếu thoại/từ khóa cục bộ:', err instanceof Error ? err.message : err);
     }
   }
 

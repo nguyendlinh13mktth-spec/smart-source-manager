@@ -23,7 +23,7 @@ import { ScriptPlannerView } from './components/ScriptPlannerView';
 import { SettingsView } from './components/SettingsView';
 import { SourceLibraryView, type ScriptScopeMode } from './components/SourceLibraryView';
 import { VideoDetailView } from './components/VideoDetailView';
-import { apiClient } from './services/apiClient';
+import { ApiError, apiClient, type ServerExtractRequest } from './services/apiClient';
 import {
   clearLocalWorkspaceSnapshot,
   getOrCreateLocalWorkspaceId,
@@ -46,6 +46,8 @@ import type {
   CategoryNode,
   EngineSettings,
   ReviewStatus,
+  SampledAudioPayload,
+  SampledFramePayload,
   SystemCapabilities,
   VideoAsset,
   VideoScriptProject,
@@ -140,24 +142,6 @@ export default function App() {
   const lastVisualBatchIdsRef = useRef<string[]>([]);
   const localFilesCacheRef = useRef<Map<string, File>>(new Map());
   const localPreviewUrlsRef = useRef<Map<string, string>>(new Map());
-  const activeDecodersRef = useRef(0);
-  const decoderWaitersRef = useRef<Array<() => void>>([]);
-
-  const acquireDecoderSlot = async () => {
-    while (activeDecodersRef.current >= 12) {
-      await new Promise<void>((resolve) => {
-        decoderWaitersRef.current.push(resolve);
-      });
-    }
-    activeDecodersRef.current += 1;
-  };
-
-  const releaseDecoderSlot = () => {
-    activeDecodersRef.current = Math.max(0, activeDecodersRef.current - 1);
-    const next = decoderWaitersRef.current.shift();
-    if (next) next();
-  };
-
   const refreshActivityOnly = useCallback(async () => {
     try {
       const nextActivity = await apiClient.getActivity();
@@ -581,6 +565,13 @@ export default function App() {
     }
   };
 
+  /** Video có tệp nằm trên ổ đĩa máy chủ -> để ffmpeg phía server tách frame/audio (nhanh, không lag tab). */
+  const canUseServerExtraction = (target: VideoAsset): boolean =>
+    Boolean(capabilities?.ffmpegAvailable) &&
+    (target.accessMode === 'local-disk-path' ||
+      ((target.accessMode ?? 'uploaded') === 'uploaded' &&
+        Boolean(target.videoUrl?.includes('/stream?file='))));
+
   const analyzeOneWithRetry = async (
     target: VideoAsset,
     customInstructions?: string,
@@ -591,6 +582,66 @@ export default function App() {
     const cachedFile = localFilesCacheRef.current.get(target.id);
     const effectiveUrl = target.videoUrl || localPreviewUrlsRef.current.get(target.id);
 
+    const useFastBatch = isBatch && (settings.fastBatchMode ?? true);
+    const includeAudio = settings.matchingMode !== 'visual_only';
+    const frameOptions = {
+      intervalSec: useFastBatch
+        ? Math.max(settings.defaultSampleIntervalSec, 8)
+        : settings.defaultSampleIntervalSec,
+      maxFrames: useFastBatch
+        ? Math.min(settings.maxFramesPerVideo, 4)
+        : settings.maxFramesPerVideo,
+      maxWidth: useFastBatch ? 320 : 512,
+      quality: useFastBatch ? 0.55 : 0.72,
+    };
+    const audioMaxSec = isBatch ? 60 : 90;
+
+    const callAnalyze = async (
+      frames: SampledFramePayload[],
+      audioClip: SampledAudioPayload | undefined,
+      serverExtract?: ServerExtractRequest,
+    ): Promise<VideoAsset> => {
+      // Server đã tự retry 429/503 với backoff; client chỉ thử thêm 1 lần khi vẫn bị giới hạn
+      let attempt = 0;
+      while (true) {
+        try {
+          const result = await apiClient.analyzeVideo(
+            target.id,
+            frames,
+            customInstructions,
+            audioClip,
+            serverExtract,
+          );
+          const preservedUrl = localPreviewUrlsRef.current.get(result.id) ?? result.videoUrl;
+          return preservedUrl ? { ...result, videoUrl: preservedUrl } : result;
+        } catch (err) {
+          attempt += 1;
+          const status = err instanceof ApiError ? err.status : 0;
+          if (attempt < 2 && (status === 429 || status === 503)) {
+            await new Promise((r) => setTimeout(r, 8000 + Math.random() * 4000));
+            continue;
+          }
+          throw err;
+        }
+      }
+    };
+
+    // 1) Ưu tiên ffmpeg phía máy chủ: trình duyệt không phải mở <video> hay đọc file vào RAM
+    if (canUseServerExtraction(target)) {
+      onStage?.('ai_analyzing');
+      try {
+        return await callAnalyze([], undefined, {
+          ...frameOptions,
+          includeAudio,
+          audioMaxSec,
+        });
+      } catch (err) {
+        const fallback = err instanceof ApiError && err.code === 'SERVER_EXTRACT_UNAVAILABLE';
+        if (!fallback) throw err;
+      }
+    }
+
+    // 2) Tách trong trình duyệt (video liên kết qua quyền thư mục, hoặc server chưa có ffmpeg)
     if (target.accessMode === 'browser-folder-link' && !cachedFile) {
       throw new Error(
         `"${target.filename}" đang liên kết với thư mục trên máy bạn. Sau khi tải lại trang, hãy bấm "Chọn cả Thư mục" chọn lại thư mục gốc để cấp lại quyền đọc.`,
@@ -600,61 +651,26 @@ export default function App() {
       throw new Error(`"${target.filename}" chưa có luồng video hoặc tệp cục bộ để trích xuất khung hình.`);
     }
 
-    const useFastBatch = isBatch && (settings.fastBatchMode ?? true);
     onStage?.('extracting');
-    await acquireDecoderSlot();
-    let frames;
-    try {
-      frames = await extractFramesFromVideoUrl({
+    // Frame (hàng đợi decoder video) và audio (hàng đợi 1 tệp) chạy chồng lấn, mỗi loại tự giới hạn
+    const [frames, audioClip] = await Promise.all([
+      extractFramesFromVideoUrl({
         videoUrl: effectiveUrl ?? '',
         localFile: cachedFile,
         durationSec: target.metadata.durationSec,
-        intervalSec: useFastBatch
-          ? Math.max(settings.defaultSampleIntervalSec, 8)
-          : settings.defaultSampleIntervalSec,
-        maxFrames: useFastBatch
-          ? Math.min(settings.maxFramesPerVideo, 4)
-          : settings.maxFramesPerVideo,
-        maxWidth: useFastBatch ? 320 : 512,
-        quality: useFastBatch ? 0.55 : 0.72,
-      });
-    } finally {
-      releaseDecoderSlot();
-    }
+        ...frameOptions,
+      }),
+      includeAudio
+        ? extractAudioSampleFromVideo({
+            localFile: cachedFile,
+            videoUrl: cachedFile ? undefined : effectiveUrl,
+            maxDurationSec: audioMaxSec,
+          })
+        : Promise.resolve(undefined),
+    ]);
 
     onStage?.('ai_analyzing');
-    const audioClip =
-      settings.matchingMode !== 'visual_only'
-        ? await extractAudioSampleFromVideo({
-            localFile: cachedFile,
-            videoUrl: effectiveUrl,
-            maxDurationSec: isBatch ? 60 : 90,
-          })
-        : undefined;
-
-    let attempt = 0;
-    const maxAttempts = 4;
-    while (true) {
-      try {
-        const result = await apiClient.analyzeVideo(
-          target.id,
-          frames,
-          customInstructions,
-          audioClip,
-        );
-        const preservedUrl = localPreviewUrlsRef.current.get(result.id) ?? result.videoUrl;
-        return preservedUrl ? { ...result, videoUrl: preservedUrl } : result;
-      } catch (err) {
-        attempt += 1;
-        const message = err instanceof Error ? err.message : String(err);
-        const isRateLimit = message.includes('429') || message.includes('RESOURCE_EXHAUSTED');
-        if (attempt < maxAttempts && isRateLimit) {
-          await new Promise((r) => setTimeout(r, 850 * attempt));
-          continue;
-        }
-        throw err;
-      }
-    }
+    return callAnalyze(frames, audioClip);
   };
 
   const handleAnalyzeVideos = async (
@@ -915,22 +931,32 @@ export default function App() {
     setGlobalError(null);
     setIsReanalyzingSegment(true);
     try {
-      const frames = await extractFramesFromVideoUrl({
-        videoUrl: effectiveUrl ?? '',
-        localFile: cachedFile,
-        durationSec: target.metadata.durationSec,
+      const segmentExtract = {
         intervalSec: Math.max(1, Math.min(3, settings.defaultSampleIntervalSec)),
         maxFrames: 6,
-        rangeStartSec: segment.startTimeSec,
-        rangeEndSec: segment.endTimeSec,
-      });
-
-      const res = await apiClient.reanalyzeSegment(
-        videoId,
-        segmentId,
-        frames,
-        customInstructions,
-      );
+        maxWidth: 512,
+        quality: 0.72,
+      };
+      let res: Awaited<ReturnType<typeof apiClient.reanalyzeSegment>> | null = null;
+      if (canUseServerExtraction(target)) {
+        try {
+          res = await apiClient.reanalyzeSegment(videoId, segmentId, [], customInstructions, segmentExtract);
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'SERVER_EXTRACT_UNAVAILABLE')) throw err;
+        }
+      }
+      if (!res) {
+        const frames = await extractFramesFromVideoUrl({
+          videoUrl: effectiveUrl ?? '',
+          localFile: cachedFile,
+          durationSec: target.metadata.durationSec,
+          intervalSec: segmentExtract.intervalSec,
+          maxFrames: segmentExtract.maxFrames,
+          rangeStartSec: segment.startTimeSec,
+          rangeEndSec: segment.endTimeSec,
+        });
+        res = await apiClient.reanalyzeSegment(videoId, segmentId, frames, customInstructions);
+      }
       const preservedUrl = localPreviewUrlsRef.current.get(res.video.id) ?? res.video.videoUrl;
       const nextVid = preservedUrl ? { ...res.video, videoUrl: preservedUrl } : res.video;
       setVideos((prev) => prev.map((v) => (v.id === nextVid.id ? nextVid : v)));
